@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -29,25 +27,6 @@ type RSSFeedPlugin struct {
 
 	botUserID            string
 	processHeartBeatFlag bool
-}
-
-// ServeHTTP hook from mattermost plugin
-func (p *RSSFeedPlugin) ServeHTTP(c *plugin.Context, w http.ResponseWriter, r *http.Request) {
-	switch path := r.URL.Path; path {
-	case "/images/rss.png":
-		data, err := os.ReadFile(string("plugins/rssfeed/assets/rss.png"))
-		if err == nil {
-			w.Header().Set("Content-Type", "image/png")
-			w.Write(data)
-		} else {
-			w.WriteHeader(404)
-			w.Write([]byte("404 Something went wrong - " + http.StatusText(404)))
-			p.API.LogInfo("/images/rss.png err = ", err.Error())
-		}
-	default:
-		w.Header().Set("Content-Type", "application/json")
-		http.NotFound(w, r)
-	}
 }
 
 func (p *RSSFeedPlugin) setupHeartBeat() {

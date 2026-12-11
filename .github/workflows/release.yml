@@ -25,8 +25,7 @@ jobs:
           fi
           jq --arg version "$version" '.version = $version' plugin.json > plugin.json.new
           mv plugin.json.new plugin.json
-      - run: go vet ./...
-      - run: go test ./...
+      - run: make check-style test
       - run: make dist
       - name: Create the release
         env:
