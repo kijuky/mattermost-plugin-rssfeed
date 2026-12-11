@@ -9,7 +9,6 @@ import (
 
 const botName = "rssfeedbot"
 const botDisplayName = "RSSFeed Plugin"
-const RSSFEED_ICON_URL = "https://mattermost.gridprotectionalliance.org/plugins/rssfeed/images/rss.png"
 
 func (p *RSSFeedPlugin) OnActivate() error {
 	_, err := p.ensureBotExists()

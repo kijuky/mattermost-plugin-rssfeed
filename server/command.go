@@ -34,8 +34,6 @@ func getCommandResponse(responseType, text string) *model.CommandResponse {
 	return &model.CommandResponse{
 		ResponseType: responseType,
 		Text:         text,
-		Username:     botDisplayName,
-		IconURL:      RSSFEED_ICON_URL,
 		Type:         model.PostTypeDefault,
 	}
 }
