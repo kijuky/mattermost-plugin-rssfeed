@@ -101,6 +101,43 @@ func TestSeenKeysFromSavedXML(t *testing.T) {
 	}
 }
 
+func TestThumbnailURL(t *testing.T) {
+	feeds := map[string]string{
+		"media:thumbnail": `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><media:thumbnail url="https://example.com/thumb.png"/></item>
+</channel></rss>`,
+		"media:group": `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>Example</title>
+<entry><id>1</id><title>Item</title><media:group><media:thumbnail url="https://example.com/thumb.png" width="480" height="360"/></media:group></entry>
+</feed>`,
+		"hatena:imageurl": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:hatena="http://www.hatena.ne.jp/info/xmlns#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
+</rdf:RDF>`,
+		"enclosure": `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><enclosure url="https://example.com/thumb.png" type="image/png" length="0"/></item>
+</channel></rss>`,
+	}
+
+	for name, source := range feeds {
+		if got := thumbnailURL(parse(t, source).Items[0]); got != "https://example.com/thumb.png" {
+			t.Errorf("%s: unexpected thumbnail %q", name, got)
+		}
+	}
+
+	if got := thumbnailURL(parse(t, rss1Feed).Items[0]); got != "" {
+		t.Errorf("expected no thumbnail, got %q", got)
+	}
+}
+
+func TestItemBody(t *testing.T) {
+	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}); got != "Summary" {
+		t.Errorf("expected the summary, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
+		t.Errorf("expected the content, got %q", got)
+	}
+}
+
 func TestFetchFeed(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

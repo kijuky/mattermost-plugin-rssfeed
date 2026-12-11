@@ -141,17 +141,12 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
 	converter := html2md.NewConverter("", true, nil)
 
-	description, err := converter.ConvertString(feedItem.Description)
+	text, err := converter.ConvertString(itemBody(feedItem))
 	if err != nil {
 		p.API.LogError(err.Error())
-		description = ""
+		text = ""
 	}
 
-	content, err := converter.ConvertString(feedItem.Content)
-	if err != nil {
-		p.API.LogError(err.Error())
-		content = ""
-	}
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
@@ -161,10 +156,11 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 				{
 					Title:      feedItem.Title,
 					TitleLink:  feedItem.Link,
-					Text:       description + "\n" + content,
+					Text:       text,
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
+					ThumbURL:   thumbnailURL(feedItem),
 				},
 			},
 		},

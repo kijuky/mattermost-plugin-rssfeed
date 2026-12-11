@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
+	ext "github.com/mmcdole/gofeed/extensions"
 )
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
@@ -114,4 +116,46 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 		return itemTime(a).Compare(*itemTime(b))
 	})
 	return sorted
+}
+
+// thumbnailURL returns the URL of an image for the item, or "" when it has none. Feeds name
+// thumbnails differently, so look at media:thumbnail (also inside media:group, as on YouTube)
+// and hatena:imageurl before the image that gofeed finds itself.
+func thumbnailURL(item *gofeed.Item) string {
+	media := item.Extensions["media"]
+	if url := thumbnailAttr(media["thumbnail"]); url != "" {
+		return url
+	}
+	for _, group := range media["group"] {
+		if url := thumbnailAttr(group.Children["thumbnail"]); url != "" {
+			return url
+		}
+	}
+	for _, image := range item.Extensions["hatena"]["imageurl"] {
+		if image.Value != "" {
+			return image.Value
+		}
+	}
+	if item.Image != nil {
+		return item.Image.URL
+	}
+	return ""
+}
+
+func thumbnailAttr(thumbnails []ext.Extension) string {
+	for _, thumbnail := range thumbnails {
+		if url := thumbnail.Attrs["url"]; url != "" {
+			return url
+		}
+	}
+	return ""
+}
+
+// itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
+// content when it has no summary
+func itemBody(item *gofeed.Item) string {
+	if strings.TrimSpace(item.Description) != "" {
+		return item.Description
+	}
+	return item.Content
 }
