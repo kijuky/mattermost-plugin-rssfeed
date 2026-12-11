@@ -9,6 +9,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
+	"golang.org/x/net/html"
 )
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
@@ -139,7 +140,34 @@ func thumbnailURL(item *gofeed.Item) string {
 	if item.Image != nil {
 		return item.Image.URL
 	}
+	// gofeed does not look for images in Atom entries, which often carry them in the content
+	for _, body := range []string{item.Content, item.Description} {
+		if url := firstImage(body); url != "" {
+			return url
+		}
+	}
 	return ""
+}
+
+// firstImage returns the src of the first img element in the HTML, or "" when it has none
+func firstImage(body string) string {
+	tokenizer := html.NewTokenizer(strings.NewReader(body))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "img" {
+				continue
+			}
+			for _, attr := range token.Attr {
+				if attr.Key == "src" && attr.Val != "" {
+					return attr.Val
+				}
+			}
+		}
+	}
 }
 
 func thumbnailAttr(thumbnails []ext.Extension) string {

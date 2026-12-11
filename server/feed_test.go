@@ -113,6 +113,10 @@ func TestThumbnailURL(t *testing.T) {
 <channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
 <item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
 </rdf:RDF>`,
+		"atom content": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>tag_a tag_b</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+<a href="https://example.com/1"><img src="https://example.com/thumb.png" /></a><p>tag_a tag_b</p></div></content></entry>
+</feed>`,
 		"enclosure": `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><link>https://example.com/1</link><enclosure url="https://example.com/thumb.png" type="image/png" length="0"/></item>
 </channel></rss>`,
