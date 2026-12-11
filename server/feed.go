@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/mmcdole/gofeed"
+)
+
+// maxSeen limits how many keys are kept for items that are no longer in the feed
+const maxSeen = 500
+
+// fetchFeed downloads and parses a feed
+func fetchFeed(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, gofeed.HTTPError{
+			StatusCode: resp.StatusCode,
+			Status:     resp.Status,
+		}
+	}
+
+	return gofeed.NewParser().Parse(resp.Body)
+}
+
+// itemKey identifies an item within a feed. The GUID is optional in RSS 2.0 and does not
+// exist in RSS 1.0, so fall back to the link, then to the title and date.
+func itemKey(item *gofeed.Item) string {
+	if item.GUID != "" {
+		return "guid:" + item.GUID
+	}
+	if item.Link != "" {
+		return "link:" + item.Link
+	}
+	return "title:" + item.Title + "\n" + item.Published
+}
+
+// newItems returns the items of the feed whose keys are not in seen, in feed order
+func newItems(seen []string, feed *gofeed.Feed) []*gofeed.Item {
+	known := map[string]bool{}
+	for _, key := range seen {
+		known[key] = true
+	}
+
+	items := []*gofeed.Item{}
+	for _, item := range feed.Items {
+		key := itemKey(item)
+		if !known[key] {
+			known[key] = true
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// mergeSeen adds the keys of the feed to seen. Items can leave a feed and come back, so old
+// keys are kept, up to maxSeen keys beyond the feed itself.
+func mergeSeen(seen []string, feed *gofeed.Feed) []string {
+	keys := []string{}
+	for _, item := range newItems(nil, feed) {
+		keys = append(keys, itemKey(item))
+	}
+
+	current := map[string]bool{}
+	for _, key := range keys {
+		current[key] = true
+	}
+
+	limit := len(keys) + maxSeen
+	for _, key := range seen {
+		if len(keys) >= limit {
+			break
+		}
+		if !current[key] {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// itemTime returns when the item was published, or nil when the feed does not say
+func itemTime(item *gofeed.Item) *time.Time {
+	if item.PublishedParsed != nil {
+		return item.PublishedParsed
+	}
+	return item.UpdatedParsed
+}
+
+// chronological returns the items oldest first. Feeds usually list the newest item first,
+// so without dates on every item, reverse the feed order.
+func chronological(items []*gofeed.Item) []*gofeed.Item {
+	sorted := slices.Clone(items)
+	slices.Reverse(sorted)
+
+	for _, item := range sorted {
+		if itemTime(item) == nil {
+			return sorted
+		}
+	}
+
+	slices.SortStableFunc(sorted, func(a, b *gofeed.Item) int {
+		return itemTime(a).Compare(*itemTime(b))
+	})
+	return sorted
+}

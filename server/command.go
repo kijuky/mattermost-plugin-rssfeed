@@ -4,16 +4,20 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
-	"github.com/mattermost/mattermost-server/v6/model"
-	"github.com/mattermost/mattermost-server/v6/plugin"
-	"github.com/mattermost/mattermost-server/v6/shared/mlog"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
 )
 
 // COMMAND_HELP is the text you see when you type /feed help
 const COMMAND_HELP = `* |/feed subscribe url| or |/feed sub url| - Connect your Mattermost channel to an RSS feed 
 * |/feed list| - Lists the RSS feeds you have subscribed to
 * |/feed unsubscribe url| or |/feed unsub url| - Unsubscribes the Mattermost channel from the RSS feed`
+
+// subscribeTimeout limits how long /feed subscribe waits for the feed
+const subscribeTimeout = 10 * time.Second
 
 func getCommand() *model.Command {
 	return &model.Command{
@@ -78,7 +82,14 @@ func (p *RSSFeedPlugin) ExecuteCommand(c *plugin.Context, args *model.CommandArg
 
 		url := parameters[0]
 
-		if err := p.subscribe(context.Background(), args.ChannelId, url); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
+		defer cancel()
+
+		if _, err := fetchFeed(ctx, url); err != nil {
+			return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Could not read a feed from %s: %s", url, err.Error())), nil
+		}
+
+		if err := p.subscribe(ctx, args.ChannelId, url); err != nil {
 			return getCommandResponse(model.CommandResponseTypeEphemeral, err.Error()), nil
 		}
 

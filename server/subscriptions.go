@@ -5,13 +5,31 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/mmcdole/gofeed"
 )
 
 // Subscription Object
 type Subscription struct {
 	ChannelID string
 	URL       string
-	XML       string
+	// XML is the last feed, saved by versions that did not have Seen
+	XML string
+	// Seen holds the keys of the items that have already been handled, newest feed first
+	Seen []string
+}
+
+// seenKeys returns the keys of the items that have already been handled
+func (s *Subscription) seenKeys() ([]string, error) {
+	if len(s.Seen) > 0 || s.XML == "" {
+		return s.Seen, nil
+	}
+
+	feed, err := gofeed.NewParser().ParseString(s.XML)
+	if err != nil {
+		return nil, err
+	}
+	return mergeSeen(nil, feed), nil
 }
 
 const SUBSCRIPTIONS_KEY = "subscriptions"
