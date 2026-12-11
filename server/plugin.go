@@ -11,8 +11,8 @@ import (
 	"time"
 
 	html2md "github.com/JohannesKaufmann/html-to-markdown"
-	"github.com/mattermost/mattermost-server/v6/model"
-	"github.com/mattermost/mattermost-server/v6/plugin"
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mmcdole/gofeed"
 )
 
@@ -155,9 +155,9 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
-		Type:      model.PostTypeSlackAttachment,
+		Type:      model.PostTypeMessageAttachment,
 		Props: map[string]interface{}{
-			"attachments": []*model.SlackAttachment{
+			"attachments": []*model.MessageAttachment{
 				{
 					Title:      feedItem.Title,
 					TitleLink:  feedItem.Link,
