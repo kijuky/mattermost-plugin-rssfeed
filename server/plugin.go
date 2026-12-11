@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -107,40 +106,34 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	newFeed, feedXml, err := fetchFeed(ctx, subscription.URL)
+	newFeed, err := fetchFeed(ctx, subscription.URL)
 	if err != nil {
 		return fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
 
-	// retrieve old xml feed from database
-	var oldFeed *gofeed.Feed
-	if len(subscription.XML) == 0 {
-		oldFeed = &gofeed.Feed{}
-	} else {
-		oldFeed, err = gofeed.NewParser().ParseString(subscription.XML)
-		if err != nil {
-			return err
-		}
+	seen, err := subscription.seenKeys()
+	if err != nil {
+		return err
 	}
-	items := newItems(oldFeed, newFeed)
+
+	items := chronological(newItems(seen, newFeed))
+	if len(items) == 0 {
+		return nil
+	}
 
 	// if this is a new subscription only post the latest
 	// and not spam the channel
-	if len(oldFeed.Items) == 0 && len(items) > 0 {
-		items = items[:1]
+	if len(seen) == 0 {
+		items = items[len(items)-1:]
 	}
-
-	// feeds list the newest item first, so post in reverse to keep the channel chronological
-	slices.Reverse(items)
 
 	for _, item := range items {
 		p.createBotPost(subscription.ChannelID, newFeed, item)
 	}
 
-	if len(items) > 0 {
-		subscription.XML = feedXml
-		p.updateSubscription(subscription)
-	}
+	subscription.Seen = mergeSeen(seen, newFeed)
+	subscription.XML = ""
+	p.updateSubscription(subscription)
 
 	return nil
 }
