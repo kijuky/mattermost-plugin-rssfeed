@@ -1,11 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -98,65 +99,6 @@ func (p *RSSFeedPlugin) getHeartbeatTime() (int, error) {
 	return heartbeatTime, nil
 }
 
-func fetch(feedURL string, ctx context.Context) (feed string, err error) {
-	client := &http.Client{}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := client.Do(req)
-
-	if err != nil {
-		return "", err
-	}
-
-	if resp != nil {
-		defer func() {
-			ce := resp.Body.Close()
-			if ce != nil {
-				err = ce
-			}
-		}()
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", gofeed.HTTPError{
-			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
-		}
-	}
-
-	var buf bytes.Buffer
-	_, err = buf.ReadFrom(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-// CompareItemsBetweenOldAndNew - This function will used to compare 2 atom xml event objects
-// and will return a list of items that are specifically in the newer feed but not in
-// the older feed
-func CompareItemsBetweenOldAndNew(feedOld *gofeed.Feed, feedNew *gofeed.Feed) []*gofeed.Item {
-	itemList := []*gofeed.Item{}
-
-	for _, item1 := range feedNew.Items {
-		exists := false
-		for _, item2 := range feedOld.Items {
-			if item1.GUID == item2.GUID {
-				exists = true
-				break
-			}
-		}
-		if !exists {
-			itemList = append(itemList, item1)
-		}
-	}
-	return itemList
-}
-
 func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	if len(subscription.URL) == 0 {
 		return errors.New("no url supplied")
@@ -165,15 +107,9 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	feedXml, err := fetch(subscription.URL, ctx)
+	newFeed, feedXml, err := fetchFeed(ctx, subscription.URL)
 	if err != nil {
-		return err
-	}
-
-	fp := gofeed.NewParser()
-	newFeed, err := fp.ParseString(feedXml)
-	if err != nil {
-		return err
+		return fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
 
 	// retrieve old xml feed from database
@@ -181,18 +117,21 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	if len(subscription.XML) == 0 {
 		oldFeed = &gofeed.Feed{}
 	} else {
-		oldFeed, err = fp.ParseString(subscription.XML)
+		oldFeed, err = gofeed.NewParser().ParseString(subscription.XML)
 		if err != nil {
 			return err
 		}
 	}
-	items := CompareItemsBetweenOldAndNew(oldFeed, newFeed)
+	items := newItems(oldFeed, newFeed)
 
 	// if this is a new subscription only post the latest
 	// and not spam the channel
 	if len(oldFeed.Items) == 0 && len(items) > 0 {
 		items = items[:1]
 	}
+
+	// feeds list the newest item first, so post in reverse to keep the channel chronological
+	slices.Reverse(items)
 
 	for _, item := range items {
 		p.createBotPost(subscription.ChannelID, newFeed, item)
