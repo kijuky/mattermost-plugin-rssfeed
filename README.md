@@ -1,18 +1,12 @@
-# RSSFeed Plugin [![CircleCI branch](https://img.shields.io/circleci/project/github/wbernest/mattermost-plugin-rssfeed/master.svg)](https://circleci.com/gh/wbernest/mattermost-plugin-rssfeed/tree/master)
+# RSSFeed Plugin [![build](https://github.com/kijuky/mattermost-plugin-rssfeed/actions/workflows/build.yml/badge.svg)](https://github.com/kijuky/mattermost-plugin-rssfeed/actions/workflows/build.yml)
 
-This plugin allows a user to subscribe a channel to an RSS (Version 2 only) or an Atom Feed.
+This plugin allows a user to subscribe a channel to an RSS, Atom or JSON Feed.
 
-- Version 0.1.0+ requires Mattermost 5.10
-- Version < 0.1.0 requires Mattermost 5.6
+It is tested with Mattermost 12.1.
 
 ## Getting Started
 Upload `tar.gz` to Mattermost using the plugin screen.
-Assign a user under the settings for posting.
-
-To allow for the plugin to override user user name and icon on posts you must enable the feature in your Mattermost system settings:
-
-* <a class="reference external" href="https://docs.mattermost.com/administration/config-settings.html#enable-integrations-to-override-usernames">Enable integrations to override usernames</a> must be set to `true` in `config.json` to override usernames. Enable them from <strong>System Console &gt; Integrations &gt; Custom Integrations</strong> or ask your System Administrator to do so. If not enabled, the username is set to `webhook`.
-* <a class="reference external" href="https://docs.mattermost.com/administration/config-settings.html#enable-integrations-to-override-profile-picture-icons">Enable integrations to override profile picture icons</a> must be set to `true` in `config.json` to override profile picture icons. Enable them from <strong>System Console &gt; Integrations &gt; Custom Integrations</strong> or ask your System Administrator to do so. If not enabled, the icon of the creator of the webhook URL is used to post messages.
+Plugin uploads must be enabled with `PluginSettings.EnableUploads` in `config.json` or the `MM_PLUGINSETTINGS_ENABLEUPLOADS` environment variable.
 
 To use the plugin, navigate to the channel you want subscribed and use the following commands:
 ```
@@ -27,10 +21,10 @@ To use the plugin, navigate to the channel you want subscribed and use the follo
 ## Developers
 Clone the repository:
 ```
-git clone https://github.com/wbernest/mattermost-plugin-rssfeed
+git clone https://github.com/kijuky/mattermost-plugin-rssfeed
 ```
 
-Build your plugin:
+Build your plugin with Go:
 ```
 make dist
 ```
@@ -38,5 +32,7 @@ make dist
 This will produce a single plugin file (with support for multiple architectures) for upload to your Mattermost server:
 
 ```
-rssfeed.0.0.1.tar.gz
+dist/rssfeed-<version>.tar.gz
 ```
+
+To release, push a tag such as `v1.2.3`. The plugin is built with that version and attached to a GitHub release.
