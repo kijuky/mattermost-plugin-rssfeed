@@ -18,12 +18,17 @@ import (
 // maxSeen limits how many keys are kept for items that are no longer in the feed
 const maxSeen = 500
 
+// userAgent identifies the plugin to the sites it fetches. Go does not send a User-Agent
+// by default and some sites (e.g. Wikimedia) reject such requests with 403.
+const userAgent = "mattermost-plugin-rssfeed (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
+
 // fetchFeed downloads and parses a feed
 func fetchFeed(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
