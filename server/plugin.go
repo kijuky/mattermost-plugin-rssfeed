@@ -89,6 +89,13 @@ func (p *RSSFeedPlugin) getHeartbeatTime() (int, error) {
 		if err != nil {
 			return 5, err
 		}
+		if heartbeatTime <= 0 {
+			// A non-positive interval would make the wait time zero and
+			// the heartbeat loop would run without pausing, fetching all
+			// the subscribed feeds over and over. Treat it like an
+			// unparsable value and fall back to the default.
+			return 5, fmt.Errorf("heartbeat time must be a positive number of minutes, but the configuration says %q", config.Heartbeat)
+		}
 	}
 
 	return heartbeatTime, nil
