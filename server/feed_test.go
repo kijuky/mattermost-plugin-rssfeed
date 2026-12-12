@@ -234,8 +234,8 @@ func TestFetchFeed(t *testing.T) {
 	if len(feed.Items) != 3 {
 		t.Fatalf("unexpected feed: %v", feed)
 	}
-	if gotUserAgent != userAgent {
-		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent)
+	if gotUserAgent != userAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
