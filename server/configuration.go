@@ -22,6 +22,7 @@ import (
 type configuration struct {
 	Heartbeat     string
 	MaxTextLength optionalInt
+	AllowHTTP     bool
 }
 
 // defaultMaxTextLength is used when the length has not been set in the System Console
