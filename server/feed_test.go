@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -89,6 +90,45 @@ func TestChronological(t *testing.T) {
 	undated := []*gofeed.Item{{Title: "New"}, {Title: "Old"}}
 	if got := titles(chronological(undated)); got != "Old,New" {
 		t.Errorf("expected reversed feed order, got %q", got)
+	}
+}
+
+func TestItemDate(t *testing.T) {
+	jst := time.FixedZone("JST", 9*60*60)
+	published := time.Date(2026, 12, 13, 9, 5, 0, 0, jst)
+	updated := time.Date(2026, 12, 14, 10, 0, 0, 0, jst)
+	dateOnly := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		item *gofeed.Item
+		want string
+	}{
+		{"published wins over updated", &gofeed.Item{
+			PublishedParsed: &published,
+			UpdatedParsed:   &updated,
+		}, "2026-12-13 09:05"},
+		{"updated when not published", &gofeed.Item{
+			UpdatedParsed: &published,
+		}, "2026-12-13 09:05"},
+		{"date only", &gofeed.Item{
+			PublishedParsed: &dateOnly,
+		}, "2026-12-13"},
+		{"no date", &gofeed.Item{}, ""},
+	}
+	for _, c := range cases {
+		if got := itemDate(c.item); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestItemDateFromFeed(t *testing.T) {
+	source := `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><pubDate>Sun, 13 Dec 2026 09:05:00 +0900</pubDate></item>
+</channel></rss>`
+
+	if got := itemDate(parse(t, source).Items[0]); got != "2026-12-13 09:05" {
+		t.Errorf("unexpected date %q", got)
 	}
 }
 

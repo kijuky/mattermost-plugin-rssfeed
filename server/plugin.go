@@ -142,6 +142,7 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
 					ImageURL:   image,
+					Footer:     itemDate(feedItem),
 				},
 			},
 		},
