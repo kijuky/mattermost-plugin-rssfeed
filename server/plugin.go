@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mmcdole/gofeed"
+	"github.com/robfig/cron/v3"
 )
 
 // RSSFeedPlugin Object
@@ -34,14 +36,17 @@ type RSSFeedPlugin struct {
 }
 
 func (p *RSSFeedPlugin) setupHeartBeat() {
-	// The heartbeat time is read on every pass of the loop, so that a
+	// The heartbeat interval is read on every pass of the loop, so that a
 	// change in the System Console takes effect without restarting the
-	// plugin, like the other settings do.
-	var heartbeatTime int
+	// plugin, like the other settings do. A change made while feeds are
+	// being fetched is applied once the current fetch has completed, and
+	// when several changes were made while fetching, only the latest one
+	// is read.
+	var heartbeatTime time.Duration
 	for p.processHeartBeatFlag {
 		//p.API.LogDebug("Heartbeat")
 
-		newHeartbeatTime, err := p.getHeartbeatTime()
+		newHeartbeatTime, err := p.getHeartbeatInterval()
 		if err != nil {
 			p.API.LogError(err.Error())
 		}
@@ -52,10 +57,10 @@ func (p *RSSFeedPlugin) setupHeartBeat() {
 			p.API.LogError(err.Error())
 		}
 
-		// Sleep for the configured interval, but wake up as soon as the
+		// Sleep until the next check is due, but wake up as soon as the
 		// configuration changes, so that a shorter interval takes effect
 		// at once instead of at the next pass.
-		timer := time.NewTimer(time.Duration(heartbeatTime) * time.Minute)
+		timer := time.NewTimer(heartbeatTime)
 		select {
 		case <-p.configChanged:
 		case <-timer.C:
@@ -80,25 +85,46 @@ func (p *RSSFeedPlugin) processHeartBeat() error {
 	return nil
 }
 
-func (p *RSSFeedPlugin) getHeartbeatTime() (int, error) {
-	config := p.getConfiguration()
-	heartbeatTime := 5
-	var err error
-	if len(config.Heartbeat) > 0 {
-		heartbeatTime, err = strconv.Atoi(config.Heartbeat)
-		if err != nil {
-			return 5, err
-		}
-		if heartbeatTime <= 0 {
-			// A non-positive interval would make the wait time zero and
-			// the heartbeat loop would run without pausing, fetching all
-			// the subscribed feeds over and over. Treat it like an
-			// unparsable value and fall back to the default.
-			return 5, fmt.Errorf("heartbeat time must be a positive number of minutes, but the configuration says %q", config.Heartbeat)
-		}
+// defaultHeartbeat is the interval used when the setting is empty or
+// cannot be interpreted.
+const defaultHeartbeat = 5 * time.Minute
+
+// heartbeatDuration interprets the Heartbeat setting and returns how long
+// the heartbeat loop should wait until the next feed check. A positive
+// integer means that many minutes, which keeps the setting compatible with
+// its original meaning. Any other value is parsed as a cron expression
+// (five fields, or a descriptor such as "@hourly" or "@every 10m"), and
+// the wait is the time until its next run. An unparsable value falls back
+// to the default interval.
+func heartbeatDuration(value string, now time.Time) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return defaultHeartbeat, nil
 	}
 
-	return heartbeatTime, nil
+	if minutes, err := strconv.Atoi(value); err == nil {
+		if minutes <= 0 {
+			return defaultHeartbeat, fmt.Errorf("heartbeat must be a positive number of minutes or a cron expression, but the configuration says %q", value)
+		}
+		return time.Duration(minutes) * time.Minute, nil
+	}
+
+	schedule, err := cron.ParseStandard(value)
+	if err != nil {
+		return defaultHeartbeat, fmt.Errorf("heartbeat must be a positive number of minutes or a cron expression, but the configuration says %q", value)
+	}
+
+	next := schedule.Next(now)
+	if wait := next.Sub(now); wait > 0 {
+		return wait, nil
+	}
+	return defaultHeartbeat, fmt.Errorf("heartbeat cron expression %q has no future run time", value)
+}
+
+// getHeartbeatInterval returns how long the heartbeat loop should wait
+// until the next feed check, according to the current configuration.
+func (p *RSSFeedPlugin) getHeartbeatInterval() (time.Duration, error) {
+	return heartbeatDuration(p.getConfiguration().Heartbeat, time.Now())
 }
 
 func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
