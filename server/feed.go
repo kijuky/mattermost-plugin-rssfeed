@@ -453,6 +453,20 @@ func absoluteURL(pageURL, image string) string {
 	return base.ResolveReference(ref).String()
 }
 
+// appendImage adds an image as Markdown below the text, which every client draws. Android
+// only draws an attachment's image_url when the post metadata lists the image, and the server
+// builds that list from the Markdown images in the text alone. An empty imageURL leaves the
+// text alone.
+func appendImage(text, imageURL string) string {
+	if imageURL == "" {
+		return text
+	}
+	if strings.TrimSpace(text) == "" {
+		return "![](" + imageURL + ")"
+	}
+	return text + "\n\n![](" + imageURL + ")"
+}
+
 // postText turns the HTML of an item into the text of its post. Text that fits in max characters
 // keeps its formatting as Markdown, images included, and showsImage reports whether it has any.
 // Longer text is cut as plain text instead, so that the cut never leaves a broken link or emphasis
