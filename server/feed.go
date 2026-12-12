@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -122,10 +123,35 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 	return sorted
 }
 
-// thumbnailURL returns the URL of an image for the item, or "" when it has none. Feeds name
+// thumbnailURL returns the URL of an image for the item as an absolute URL, or "" when it has
+// none. Feeds may give the image as a path on their own site, and Mattermost has no way to
+// tell where such a path lives, so resolve it against the URL the feed was fetched from.
+func thumbnailURL(item *gofeed.Item, feedURL string) string {
+	image := itemImage(item)
+	if image == "" {
+		return ""
+	}
+	return absoluteURL(image, feedURL)
+}
+
+// absoluteURL resolves ref against base and returns the absolute URL. It returns ref
+// unchanged when it is already absolute, or when either side cannot be parsed.
+func absoluteURL(ref, base string) string {
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		return ref
+	}
+	refURL, err := url.Parse(ref)
+	if err != nil {
+		return ref
+	}
+	return baseURL.ResolveReference(refURL).String()
+}
+
+// itemImage returns the URL of an image for the item, or "" when it has none. Feeds name
 // thumbnails differently, so look at media:thumbnail (also inside media:group, as on YouTube)
 // and hatena:imageurl before the image that gofeed finds itself.
-func thumbnailURL(item *gofeed.Item) string {
+func itemImage(item *gofeed.Item) string {
 	media := item.Extensions["media"]
 	if url := thumbnailAttr(media["thumbnail"]); url != "" {
 		return url
