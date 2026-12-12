@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
@@ -181,6 +182,37 @@ func thumbnailAttr(thumbnails []ext.Extension) string {
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
 // content when it has no summary
+// truncateText shortens Markdown text to about max visible characters, cutting at a space when one
+// is near the end, and marks the cut with an ellipsis. A max of 0 or less keeps the whole text.
+func truncateText(text string, max int) string {
+	if max <= 0 {
+		return text
+	}
+	runes := []rune(text)
+	visible, end, lastSpace := 0, len(runes), -1
+	for i := 0; i < len(runes); i++ {
+		if visible == max {
+			end = i
+			break
+		}
+		if unicode.IsSpace(runes[i]) {
+			lastSpace = i
+		}
+		// a backslash escape such as \_ is shown as one character
+		if runes[i] == '\\' && i+1 < len(runes) && unicode.IsPunct(runes[i+1]) {
+			i++
+		}
+		visible++
+	}
+	if end == len(runes) {
+		return text
+	}
+	if lastSpace > end*2/3 {
+		end = lastSpace
+	}
+	return strings.TrimRightFunc(string(runes[:end]), unicode.IsSpace) + "…"
+}
+
 func itemBody(item *gofeed.Item) string {
 	if strings.TrimSpace(item.Description) != "" {
 		return item.Description

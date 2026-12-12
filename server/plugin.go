@@ -125,6 +125,7 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 		p.API.LogError(err.Error())
 		text = ""
 	}
+	text = truncateText(text, p.getConfiguration().maxTextLength())
 
 	post := &model.Post{
 		UserId:    p.botUserID,

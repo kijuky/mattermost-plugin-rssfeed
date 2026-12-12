@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -139,6 +140,48 @@ func TestItemBody(t *testing.T) {
 	}
 	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
 		t.Errorf("expected the content, got %q", got)
+	}
+}
+
+func TestTruncateText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		max  int
+		want string
+	}{
+		{"short", "abc def", 100, "abc def"},
+		{"exact", "abcdef", 6, "abcdef"},
+		{"no limit", "abc def ghi", 0, "abc def ghi"},
+		{"cut at space", "abc def ghi", 10, "abc def…"},
+		{"no space near the end", "abcdefghij", 5, "abcde…"},
+		{"escapes count as one", `a\_b\_c\_d e`, 5, `a\_b\_c…`},
+		{"multibyte", "あいうえおかきくけこ", 5, "あいうえお…"},
+	}
+	for _, c := range cases {
+		if got := truncateText(c.text, c.max); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMaxTextLength(t *testing.T) {
+	cases := map[string]int{
+		`{}`:                       defaultMaxTextLength,
+		`{"MaxTextLength": null}`:  defaultMaxTextLength,
+		`{"MaxTextLength": ""}`:    defaultMaxTextLength,
+		`{"MaxTextLength": 50}`:    50,
+		`{"MaxTextLength": "200"}`: 200,
+		`{"MaxTextLength": 0}`:     0,
+	}
+	for source, want := range cases {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if got := c.maxTextLength(); got != want {
+			t.Errorf("%s: got %d, want %d", source, got, want)
+		}
 	}
 }
 

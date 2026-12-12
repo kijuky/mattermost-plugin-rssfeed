@@ -20,6 +20,13 @@
                 "display_name": "Time window between RSS feed checks (minutes).",
                 "type": "text",
                 "help_text": "This is used to set a timer for the system to know when to go check to see if there is any new data in the subscribed rss feeds.  Defaults to 5 minutes."
+            },
+            {
+                "key": "MaxTextLength",
+                "display_name": "Maximum length of the post text (characters)",
+                "type": "number",
+                "default": 100,
+                "help_text": "Longer summaries and contents are cut at about this many characters. Set 0 to post the whole text. Defaults to 100."
             }
         ]
     }
