@@ -16,8 +16,10 @@ const COMMAND_HELP = `* |/feed subscribe url| or |/feed sub url| - Connect your 
 * |/feed list| - Lists the RSS feeds you have subscribed to
 * |/feed unsubscribe url| or |/feed unsub url| - Unsubscribes the Mattermost channel from the RSS feed`
 
-// subscribeTimeout limits how long /feed subscribe waits for the feed
-const subscribeTimeout = 10 * time.Second
+// subscribeTimeout limits how long /feed subscribe waits for the feed. Some feeds answer
+// slowly (books.rakuten.co.jp took about 10 seconds), so the wait is longer than a normal
+// request needs.
+const subscribeTimeout = 30 * time.Second
 
 func getCommand() *model.Command {
 	return &model.Command{
