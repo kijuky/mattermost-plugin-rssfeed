@@ -135,7 +135,9 @@ func TestThumbnailURL(t *testing.T) {
 }
 
 func TestFetchOGImage(t *testing.T) {
+	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
 		switch r.URL.Path {
 		case "/article":
 			w.Write([]byte(`<html><head><meta property="og:title" content="Item">` +
@@ -160,6 +162,9 @@ func TestFetchOGImage(t *testing.T) {
 		if got := fetchOGImage(context.Background(), server.URL+path); got != want {
 			t.Errorf("%s: got %q, want %q", path, got, want)
 		}
+	}
+	if gotUserAgent != userAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent)
 	}
 }
 
