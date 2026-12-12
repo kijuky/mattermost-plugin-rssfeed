@@ -124,13 +124,42 @@ func TestThumbnailURL(t *testing.T) {
 	}
 
 	for name, source := range feeds {
-		if got := thumbnailURL(parse(t, source).Items[0]); got != "https://example.com/thumb.png" {
+		if got := thumbnailURL(parse(t, source).Items[0], "https://example.com/feed.xml"); got != "https://example.com/thumb.png" {
 			t.Errorf("%s: unexpected thumbnail %q", name, got)
 		}
 	}
 
-	if got := thumbnailURL(parse(t, rss1Feed).Items[0]); got != "" {
+	if got := thumbnailURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
+	}
+
+	// a feed may give the image as a path on its own site; Mattermost cannot tell where such
+	// a path lives, so it must come out absolute against the feed URL
+	relative := map[string]struct {
+		source  string
+		feedURL string
+		want    string
+	}{
+		"path in the content": {
+			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
+</feed>`,
+			feedURL: "https://example.com/blog/atom.xml",
+			want:    "https://example.com/blog/images/2026/11/calendar.jpg",
+		},
+		"path relative to the feed": {
+			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
+</feed>`,
+			feedURL: "https://example.com/blog/atom.xml",
+			want:    "https://example.com/blog/images/thumb.png",
+		},
+	}
+
+	for name, testCase := range relative {
+		if got := thumbnailURL(parse(t, testCase.source).Items[0], testCase.feedURL); got != testCase.want {
+			t.Errorf("%s: unexpected thumbnail %q, want %q", name, got, testCase.want)
+		}
 	}
 }
 
