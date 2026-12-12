@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 )
 
 // configuration captures the plugin's external configuration as exposed in the Mattermost server
@@ -17,15 +20,52 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	Heartbeat         string
-	ShowDescription   bool
-	ShowSummary       bool
-	ShowContent       bool
-	ShowRSSLink       bool
-	ShowAtomLink      bool
-	ShowRSSItemTitle  bool
-	ShowAtomItemTitle bool
-	FormatTitle       bool
+	Heartbeat     string
+	MaxTextLength optionalInt
+}
+
+// defaultMaxTextLength is used when the length has not been set in the System Console
+const defaultMaxTextLength = 100
+
+// maxTextLength returns how many characters of an item's text to post; 0 or less means all of it
+func (c *configuration) maxTextLength() int {
+	if !c.MaxTextLength.set {
+		return defaultMaxTextLength
+	}
+	return c.MaxTextLength.value
+}
+
+// optionalInt is a number setting that also remembers whether it has been set. The System Console
+// may save a number setting either as a JSON number or as a string.
+type optionalInt struct {
+	value int
+	set   bool
+}
+
+func (o *optionalInt) UnmarshalJSON(data []byte) error {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	switch v := raw.(type) {
+	case nil:
+		*o = optionalInt{}
+	case float64:
+		*o = optionalInt{value: int(v), set: true}
+	case string:
+		if strings.TrimSpace(v) == "" {
+			*o = optionalInt{}
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("not a number: %q", v)
+		}
+		*o = optionalInt{value: n, set: true}
+	default:
+		return fmt.Errorf("not a number: %s", data)
+	}
+	return nil
 }
 
 // Clone shallow copies the configuration. Your implementation may require a deep copy if

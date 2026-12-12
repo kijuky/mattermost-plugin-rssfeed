@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -98,6 +99,116 @@ func TestSeenKeysFromSavedXML(t *testing.T) {
 	}
 	if got := titles(newItems(seen, parse(t, rss1Feed))); got != "" {
 		t.Errorf("expected no new items, got %q", got)
+	}
+}
+
+func TestThumbnailURL(t *testing.T) {
+	feeds := map[string]string{
+		"media:thumbnail": `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><media:thumbnail url="https://example.com/thumb.png"/></item>
+</channel></rss>`,
+		"media:group": `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>Example</title>
+<entry><id>1</id><title>Item</title><media:group><media:thumbnail url="https://example.com/thumb.png" width="480" height="360"/></media:group></entry>
+</feed>`,
+		"hatena:imageurl": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:hatena="http://www.hatena.ne.jp/info/xmlns#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
+</rdf:RDF>`,
+		"atom content": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>tag_a tag_b</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+<a href="https://example.com/1"><img src="https://example.com/thumb.png" /></a><p>tag_a tag_b</p></div></content></entry>
+</feed>`,
+		"enclosure": `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><enclosure url="https://example.com/thumb.png" type="image/png" length="0"/></item>
+</channel></rss>`,
+	}
+
+	for name, source := range feeds {
+		if got := thumbnailURL(parse(t, source).Items[0]); got != "https://example.com/thumb.png" {
+			t.Errorf("%s: unexpected thumbnail %q", name, got)
+		}
+	}
+
+	if got := thumbnailURL(parse(t, rss1Feed).Items[0]); got != "" {
+		t.Errorf("expected no thumbnail, got %q", got)
+	}
+}
+
+func TestItemBody(t *testing.T) {
+	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}); got != "Summary" {
+		t.Errorf("expected the summary, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
+		t.Errorf("expected the content, got %q", got)
+	}
+}
+
+func TestTruncateText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		max  int
+		want string
+	}{
+		{"short", "abc def", 100, "abc def"},
+		{"exact", "abcdef", 6, "abcdef"},
+		{"cut at space", "abc def ghi", 10, "abc def…"},
+		{"space right after the limit", "abc def ghi", 7, "abc def…"},
+		{"no space near the end", "abcdefghij", 5, "abcde…"},
+		{"multibyte", "あいうえおかきくけこ", 5, "あいうえお…"},
+	}
+	for _, c := range cases {
+		if got := truncateText(c.text, c.max); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPostText(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		max   int
+		want  string
+		image bool
+	}{
+		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)", false},
+		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more", false},
+		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…", false},
+		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`, false},
+		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…", false},
+		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…", false},
+		{"fits shows the image", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi![a](https://example.com/a.png)", true},
+		{"cut drops the image", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…", false},
+	}
+	for _, c := range cases {
+		got, image, err := postText(c.body, c.max)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want || image != c.image {
+			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, image, c.want, c.image)
+		}
+	}
+}
+
+func TestMaxTextLength(t *testing.T) {
+	cases := map[string]int{
+		`{}`:                       defaultMaxTextLength,
+		`{"MaxTextLength": null}`:  defaultMaxTextLength,
+		`{"MaxTextLength": ""}`:    defaultMaxTextLength,
+		`{"MaxTextLength": 50}`:    50,
+		`{"MaxTextLength": "200"}`: 200,
+		`{"MaxTextLength": 0}`:     0,
+	}
+	for source, want := range cases {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if got := c.maxTextLength(); got != want {
+			t.Errorf("%s: got %d, want %d", source, got, want)
+		}
 	}
 }
 
