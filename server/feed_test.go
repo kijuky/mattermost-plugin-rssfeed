@@ -134,6 +134,40 @@ func TestThumbnailURL(t *testing.T) {
 	}
 }
 
+func TestFetchOGImage(t *testing.T) {
+	var gotUserAgent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
+		switch r.URL.Path {
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:title" content="Item">` +
+				`<meta property="og:image" content="https://example.com/og.png"></head><body>text</body></html>`))
+		case "/relative":
+			w.Write([]byte(`<html><head><meta name="og:image" content="/img/og.png"></head></html>`))
+		case "/plain":
+			w.Write([]byte(`<html><head><title>Item</title></head><body>text</body></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cases := map[string]string{
+		"/article":  "https://example.com/og.png",
+		"/relative": server.URL + "/img/og.png",
+		"/plain":    "",
+		"/missing":  "",
+	}
+	for path, want := range cases {
+		if got := fetchOGImage(context.Background(), server.URL+path); got != want {
+			t.Errorf("%s: got %q, want %q", path, got, want)
+		}
+	}
+	if gotUserAgent != userAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent)
+	}
+}
+
 func TestItemBody(t *testing.T) {
 	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}); got != "Summary" {
 		t.Errorf("expected the summary, got %q", got)

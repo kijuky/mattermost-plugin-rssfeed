@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +19,10 @@ import (
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
 const maxSeen = 500
+
+// userAgent identifies the plugin to the sites it fetches. Go does not send a User-Agent
+// by default and some sites (e.g. Wikimedia) reject such requests with 403.
+const userAgent = "mattermost-plugin-rssfeed (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 
 // fetchFeed downloads and parses a feed
 func fetchFeed(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
@@ -180,6 +186,78 @@ func thumbnailAttr(thumbnails []ext.Extension) string {
 		}
 	}
 	return ""
+}
+
+// maxOGImageBody limits how much of an article page is read for its og:image tag, which
+// sites put in the head
+const maxOGImageBody = 1 << 20
+
+// ogImageTimeout bounds a single article page fetch, so one slow page cannot use up the whole
+// time a feed gets
+const ogImageTimeout = 10 * time.Second
+
+// fetchOGImage returns the og:image URL of an article page, or "" when the page has none or
+// cannot be read. Feeds often leave the image out and the page names it in its head instead.
+func fetchOGImage(ctx context.Context, pageURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+
+	return ogImageInPage(resp.Body, pageURL)
+}
+
+// ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
+// against pageURL, or "" when the body has none
+func ogImageInPage(body io.Reader, pageURL string) string {
+	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "meta" {
+				continue
+			}
+			ogImage, content := false, ""
+			for _, attr := range token.Attr {
+				switch attr.Key {
+				case "property", "name":
+					ogImage = attr.Val == "og:image"
+				case "content":
+					content = attr.Val
+				}
+			}
+			if ogImage && content != "" {
+				return absoluteURL(pageURL, content)
+			}
+		}
+	}
+}
+
+// absoluteURL makes an image URL absolute against the page it was found on
+func absoluteURL(pageURL, image string) string {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return image
+	}
+	ref, err := url.Parse(image)
+	if err != nil {
+		return image
+	}
+	return base.ResolveReference(ref).String()
 }
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
