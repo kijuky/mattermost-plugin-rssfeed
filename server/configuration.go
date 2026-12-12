@@ -127,5 +127,13 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 	p.setConfiguration(configuration)
 
+	// Wake the heartbeat loop so that a new heartbeat time takes effect at
+	// once. The channel is nil until OnActivate, and a send to a nil
+	// channel falls through to the default.
+	select {
+	case p.configChanged <- struct{}{}:
+	default:
+	}
+
 	return nil
 }
