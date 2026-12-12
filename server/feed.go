@@ -185,14 +185,16 @@ func thumbnailAttr(thumbnails []ext.Extension) string {
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
 // content when it has no summary
 // postText turns the HTML of an item into the text of its post. Text that fits in max characters
-// keeps its formatting as Markdown. Longer text is cut as plain text instead, so that the cut never
-// leaves a broken link or emphasis behind. A max of 0 or less keeps the whole text.
-func postText(body string, max int) (string, error) {
+// keeps its formatting as Markdown, images included, and showsImage reports whether it has any.
+// Longer text is cut as plain text instead, so that the cut never leaves a broken link or emphasis
+// behind. A max of 0 or less keeps the whole text.
+func postText(body string, max int) (text string, showsImage bool, err error) {
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
-		return html2md.NewConverter("", true, nil).ConvertString(body)
+		text, err = html2md.NewConverter("", true, nil).ConvertString(body)
+		return text, firstImage(body) != "", err
 	}
-	return escapeMarkdown(truncateText(plain, max)), nil
+	return escapeMarkdown(truncateText(plain, max)), false, nil
 }
 
 // blockElements end a line of text, so their text must not run into the text around them

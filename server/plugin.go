@@ -117,10 +117,15 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 }
 
 func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
-	text, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
+	text, showsImage, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
+	}
+	// the text already shows the image, so a second one below it would only repeat it
+	image := ""
+	if !showsImage {
+		image = thumbnailURL(feedItem)
 	}
 
 	post := &model.Post{
@@ -136,7 +141,7 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
-					ImageURL:   thumbnailURL(feedItem),
+					ImageURL:   image,
 				},
 			},
 		},

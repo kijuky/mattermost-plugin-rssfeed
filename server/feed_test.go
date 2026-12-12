@@ -166,25 +166,28 @@ func TestTruncateText(t *testing.T) {
 
 func TestPostText(t *testing.T) {
 	cases := []struct {
-		name string
-		body string
-		max  int
-		want string
+		name  string
+		body  string
+		max   int
+		want  string
+		image bool
 	}{
-		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)"},
-		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more"},
-		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…"},
-		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`},
-		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
-		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
+		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)", false},
+		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more", false},
+		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…", false},
+		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`, false},
+		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…", false},
+		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…", false},
+		{"fits shows the image", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi![a](https://example.com/a.png)", true},
+		{"cut drops the image", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…", false},
 	}
 	for _, c := range cases {
-		got, err := postText(c.body, c.max)
+		got, image, err := postText(c.body, c.max)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		if got != c.want || image != c.image {
+			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, image, c.want, c.image)
 		}
 	}
 }
