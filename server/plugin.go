@@ -122,7 +122,10 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		p.API.LogError(err.Error())
 		text = ""
 	}
-	// the text already shows the image, so a second one below it would only repeat it
+	// the text already shows the image when it fits, so a second one below it would only
+	// repeat it. The image goes into the text as Markdown rather than the attachment's
+	// image_url, because Android only draws an attachment image the post metadata lists,
+	// and the server lists none for attachment images.
 	image := ""
 	if !showsImage {
 		image = thumbnailURL(feedItem, feedURL)
@@ -132,6 +135,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 		defer cancel()
 		image = fetchOGImage(fetchCtx, feedItem.Link)
+	}
+	if image != "" {
+		text = appendImage(text, image)
 	}
 
 	post := &model.Post{
@@ -147,7 +153,6 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
-					ImageURL:   image,
 				},
 			},
 		},
