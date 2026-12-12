@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -122,22 +123,19 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 	return sorted
 }
 
-// thumbnailURL returns the URL of an image for the item, or "" when it has none. Feeds name
-// thumbnails differently, so look at media:thumbnail (also inside media:group, as on YouTube)
-// and hatena:imageurl before the image that gofeed finds itself.
+// imageHints are fragments of extension element names that suggest the element holds an
+// image URL. Feeds name image elements differently and under namespaces of their own, so
+// match the name instead of listing the sites. A thumbnail is the feed's own image for the
+// item, so elements named like a thumbnail come before the other image elements.
+var imageHints = []string{"thumb", "imag", "img"}
+
+// thumbnailURL returns the URL of an image for the item, or "" when it has none: the first
+// extension element whose name says image, then the image gofeed finds itself, then the
+// first image in the item's HTML
 func thumbnailURL(item *gofeed.Item) string {
-	media := item.Extensions["media"]
-	if url := thumbnailAttr(media["thumbnail"]); url != "" {
-		return url
-	}
-	for _, group := range media["group"] {
-		if url := thumbnailAttr(group.Children["thumbnail"]); url != "" {
+	for _, hint := range imageHints {
+		if url := extensionImage(item.Extensions, hint); url != "" {
 			return url
-		}
-	}
-	for _, image := range item.Extensions["hatena"]["imageurl"] {
-		if image.Value != "" {
-			return image.Value
 		}
 	}
 	if item.Image != nil {
@@ -173,13 +171,43 @@ func firstImage(body string) string {
 	}
 }
 
-func thumbnailAttr(thumbnails []ext.Extension) string {
-	for _, thumbnail := range thumbnails {
-		if url := thumbnail.Attrs["url"]; url != "" {
+// extensionImage returns the URL of the first extension element whose name holds hint, or
+// "" when it has none. Extensions live under the namespace prefix the feed declares, which
+// differs between feeds, so walk every prefix and element name in sorted order, children
+// included, to keep the result independent of Go's random map iteration.
+func extensionImage(extensions ext.Extensions, hint string) string {
+	for _, prefix := range slices.Sorted(maps.Keys(extensions)) {
+		if url := elementsImage(extensions[prefix], hint); url != "" {
 			return url
 		}
 	}
 	return ""
+}
+
+// elementsImage returns the URL of the first element, or of one of its children, whose name
+// holds hint, or "" when it has none
+func elementsImage(elements map[string][]ext.Extension, hint string) string {
+	for _, name := range slices.Sorted(maps.Keys(elements)) {
+		for _, element := range elements[name] {
+			if strings.Contains(strings.ToLower(name), hint) {
+				if url := imageURL(element); url != "" {
+					return url
+				}
+			}
+			if url := elementsImage(element.Children, hint); url != "" {
+				return url
+			}
+		}
+	}
+	return ""
+}
+
+// imageURL returns the URL an extension element holds, in its url attribute or as its text
+func imageURL(element ext.Extension) string {
+	if url := element.Attrs["url"]; url != "" {
+		return url
+	}
+	return element.Value
 }
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full

@@ -114,6 +114,12 @@ func TestThumbnailURL(t *testing.T) {
 <channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
 <item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
 </rdf:RDF>`,
+		// the image element is found by its name, not by the site or the prefix the feed gives
+		// its namespace
+		"image element under another prefix": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://www.hatena.ne.jp/info/xmlns#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:imageurl>https://example.com/thumb.png</other:imageurl></item>
+</rdf:RDF>`,
 		"atom content": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
 <entry><id>1</id><title>Item</title><summary>tag_a tag_b</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
 <a href="https://example.com/1"><img src="https://example.com/thumb.png" /></a><p>tag_a tag_b</p></div></content></entry>
@@ -130,6 +136,16 @@ func TestThumbnailURL(t *testing.T) {
 	}
 
 	if got := thumbnailURL(parse(t, rss1Feed).Items[0]); got != "" {
+		t.Errorf("expected no thumbnail, got %q", got)
+	}
+
+	// an extension element that does not name an image holds something else, even when its
+	// text looks like an image URL
+	noImage := `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://example.com/ext#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:link>https://example.com/thumb.png</other:link></item>
+</rdf:RDF>`
+	if got := thumbnailURL(parse(t, noImage).Items[0]); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
 	}
 }
