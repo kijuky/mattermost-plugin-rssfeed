@@ -152,14 +152,38 @@ func TestTruncateText(t *testing.T) {
 	}{
 		{"short", "abc def", 100, "abc def"},
 		{"exact", "abcdef", 6, "abcdef"},
-		{"no limit", "abc def ghi", 0, "abc def ghi"},
 		{"cut at space", "abc def ghi", 10, "abc def…"},
+		{"space right after the limit", "abc def ghi", 7, "abc def…"},
 		{"no space near the end", "abcdefghij", 5, "abcde…"},
-		{"escapes count as one", `a\_b\_c\_d e`, 5, `a\_b\_c…`},
 		{"multibyte", "あいうえおかきくけこ", 5, "あいうえお…"},
 	}
 	for _, c := range cases {
 		if got := truncateText(c.text, c.max); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPostText(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		max  int
+		want string
+	}{
+		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)"},
+		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more"},
+		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…"},
+		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`},
+		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
+		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
+	}
+	for _, c := range cases {
+		got, err := postText(c.body, c.max)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	html2md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mmcdole/gofeed"
@@ -118,14 +117,11 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 }
 
 func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
-	converter := html2md.NewConverter("", true, nil)
-
-	text, err := converter.ConvertString(itemBody(feedItem))
+	text, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
 	}
-	text = truncateText(text, p.getConfiguration().maxTextLength())
 
 	post := &model.Post{
 		UserId:    p.botUserID,
