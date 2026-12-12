@@ -221,6 +221,25 @@ func TestPostText(t *testing.T) {
 	}
 }
 
+func TestAppendImage(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		url  string
+		want string
+	}{
+		{"no image keeps the text", "hello", "", "hello"},
+		{"image alone when the text is empty", "", "https://example.com/a.png", "![](https://example.com/a.png)"},
+		{"image below the text", "hello", "https://example.com/a.png", "hello\n\n![](https://example.com/a.png)"},
+		{"blank text counts as empty", "  ", "https://example.com/a.png", "![](https://example.com/a.png)"},
+	}
+	for _, c := range cases {
+		if got := appendImage(c.text, c.url); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestMaxTextLength(t *testing.T) {
 	cases := map[string]int{
 		`{}`:                       defaultMaxTextLength,
