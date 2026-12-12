@@ -26,23 +26,41 @@ type RSSFeedPlugin struct {
 
 	botUserID            string
 	processHeartBeatFlag bool
+
+	// configChanged is signalled when the configuration changes, so that
+	// the heartbeat loop can wake up and read the new heartbeat time
+	// instead of waiting for the interval it is sleeping on.
+	configChanged chan struct{}
 }
 
 func (p *RSSFeedPlugin) setupHeartBeat() {
-	heartbeatTime, err := p.getHeartbeatTime()
-	if err != nil {
-		p.API.LogError(err.Error())
-	}
-
+	// The heartbeat time is read on every pass of the loop, so that a
+	// change in the System Console takes effect without restarting the
+	// plugin, like the other settings do.
+	var heartbeatTime int
 	for p.processHeartBeatFlag {
 		//p.API.LogDebug("Heartbeat")
 
-		err := p.processHeartBeat()
+		newHeartbeatTime, err := p.getHeartbeatTime()
 		if err != nil {
 			p.API.LogError(err.Error())
-
 		}
-		time.Sleep(time.Duration(heartbeatTime) * time.Minute)
+		heartbeatTime = newHeartbeatTime
+
+		err = p.processHeartBeat()
+		if err != nil {
+			p.API.LogError(err.Error())
+		}
+
+		// Sleep for the configured interval, but wake up as soon as the
+		// configuration changes, so that a shorter interval takes effect
+		// at once instead of at the next pass.
+		timer := time.NewTimer(time.Duration(heartbeatTime) * time.Minute)
+		select {
+		case <-p.configChanged:
+		case <-timer.C:
+		}
+		timer.Stop()
 	}
 }
 

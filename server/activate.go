@@ -18,6 +18,7 @@ func (p *RSSFeedPlugin) OnActivate() error {
 	}
 
 	p.API.RegisterCommand(getCommand())
+	p.configChanged = make(chan struct{}, 1)
 	p.processHeartBeatFlag = true
 	go p.setupHeartBeat()
 
