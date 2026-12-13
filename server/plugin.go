@@ -199,6 +199,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
 					ImageURL:   image,
+					Footer:     itemDate(feedItem),
 				},
 			},
 		},
