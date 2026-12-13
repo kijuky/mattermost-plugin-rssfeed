@@ -131,16 +131,27 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 	return sorted
 }
 
+// thumbnailURL returns the URL of an image for the item as an absolute URL, or "" when it has
+// none. Feeds may give the image as a path on their own site, and Mattermost has no way to
+// tell where such a path lives, so resolve it against the URL the feed was fetched from.
+func thumbnailURL(item *gofeed.Item, feedURL string) string {
+	image := itemImage(item)
+	if image == "" {
+		return ""
+	}
+	return absoluteURL(feedURL, image)
+}
+
 // imageHints are fragments of extension element names that suggest the element holds an
 // image URL. Feeds name image elements differently and under namespaces of their own, so
 // match the name instead of listing the sites. A thumbnail is the feed's own image for the
 // item, so elements named like a thumbnail come before the other image elements.
 var imageHints = []string{"thumb", "imag", "img"}
 
-// thumbnailURL returns the URL of an image for the item, or "" when it has none: the first
+// itemImage returns the URL of an image for the item, or "" when it has none: the first
 // extension element whose name says image, then the image gofeed finds itself, then the
 // first image in the item's HTML
-func thumbnailURL(item *gofeed.Item) string {
+func itemImage(item *gofeed.Item) string {
 	for _, hint := range imageHints {
 		if url := extensionImage(item.Extensions, hint); url != "" {
 			return url
@@ -339,7 +350,7 @@ func ogImageInPage(body io.Reader, pageURL string) string {
 	}
 }
 
-// absoluteURL makes an image URL absolute against the page it was found on
+// absoluteURL makes an image URL absolute against the page or feed it was found on
 func absoluteURL(pageURL, image string) string {
 	base, err := url.Parse(pageURL)
 	if err != nil {

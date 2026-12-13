@@ -106,7 +106,7 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	}
 
 	for _, item := range items {
-		p.createBotPost(ctx, subscription.ChannelID, newFeed, item)
+		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
 	}
 
 	subscription.Seen = mergeSeen(seen, newFeed)
@@ -116,7 +116,7 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	return nil
 }
 
-func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
+func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedURL string, feedItem *gofeed.Item) error {
 	text, showsImage, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
@@ -125,7 +125,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// the text already shows the image, so a second one below it would only repeat it
 	image := ""
 	if !showsImage {
-		image = thumbnailURL(feedItem)
+		image = thumbnailURL(feedItem, feedURL)
 	}
 	// the feed may leave the image to the article page, which names it in its head
 	if image == "" && feedItem.Link != "" {
