@@ -17,9 +17,9 @@
         "settings": [
             {
                 "key": "Heartbeat",
-                "display_name": "Time window between RSS feed checks (minutes).",
+                "display_name": "Time between RSS feed checks",
                 "type": "text",
-                "help_text": "This is used to set a timer for the system to know when to go check to see if there is any new data in the subscribed rss feeds.  Defaults to 5 minutes."
+                "help_text": "How often the system checks the subscribed RSS feeds for new data. Enter a positive whole number for an interval in minutes (for example, 5), or a cron expression with five fields for a schedule (for example, 0 */6 * * * for every six hours, or descriptors like @hourly and @every 10m). Defaults to 5 minutes."
             },
             {
                 "key": "MaxTextLength",
@@ -27,6 +27,13 @@
                 "type": "number",
                 "default": 100,
                 "help_text": "Longer summaries and contents are cut at about this many characters. Set 0 to post the whole text. Defaults to 100."
+            },
+            {
+                "key": "AllowHTTP",
+                "display_name": "Accept feed URLs that use http",
+                "type": "bool",
+                "default": false,
+                "help_text": "http feeds are read without encryption, so /feed subscribe refuses http:// URLs by default. Check this box to accept http feed registrations. Defaults to off."
             }
         ]
     }

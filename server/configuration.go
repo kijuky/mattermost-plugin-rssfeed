@@ -3,9 +3,13 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // configuration captures the plugin's external configuration as exposed in the Mattermost server
@@ -22,6 +26,7 @@ import (
 type configuration struct {
 	Heartbeat     string
 	MaxTextLength optionalInt
+	AllowHTTP     bool
 }
 
 // defaultMaxTextLength is used when the length has not been set in the System Console
@@ -127,5 +132,40 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 	p.setConfiguration(configuration)
 
+	// Wake the heartbeat loop so that a new heartbeat time takes effect at
+	// once. The channel is nil until OnActivate, and a send to a nil
+	// channel falls through to the default.
+	select {
+	case p.configChanged <- struct{}{}:
+	default:
+	}
+
 	return nil
+}
+
+// ConfigurationWillBeSaved rejects the save of a configuration whose
+// Heartbeat value the plugin cannot use, so that the System Console shows
+// the error next to the save button instead of the plugin silently falling
+// back to the default interval. The heartbeat loop keeps its fallback for
+// changes that do not pass through this hook, such as edits of the server
+// configuration file.
+func (p *RSSFeedPlugin) ConfigurationWillBeSaved(newCfg *model.Config) (*model.Config, error) {
+	if newCfg == nil || newCfg.PluginSettings.Plugins == nil {
+		return nil, nil
+	}
+
+	data, ok := newCfg.PluginSettings.Plugins[manifest.ID]
+	if !ok {
+		return nil, nil
+	}
+
+	heartbeat, _ := data["Heartbeat"].(string)
+	if _, err := heartbeatDuration(heartbeat, time.Now()); err != nil {
+		appErr := model.NewAppError("rssfeed.ConfigurationWillBeSaved", "app.save_config.plugin_hook_error", nil, "", http.StatusBadRequest)
+		appErr.SkipTranslation = true
+		appErr.Message = err.Error()
+		return nil, appErr
+	}
+
+	return nil, nil
 }
