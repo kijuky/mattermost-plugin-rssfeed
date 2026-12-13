@@ -17,9 +17,9 @@
         "settings": [
             {
                 "key": "Heartbeat",
-                "display_name": "Time window between RSS feed checks (minutes).",
+                "display_name": "Time between RSS feed checks",
                 "type": "text",
-                "help_text": "This is used to set a timer for the system to know when to go check to see if there is any new data in the subscribed rss feeds.  Defaults to 5 minutes."
+                "help_text": "How often the system checks the subscribed RSS feeds for new data. Enter a positive whole number for an interval in minutes (for example, 5), or a cron expression with five fields for a schedule (for example, 0 */6 * * * for every six hours, or descriptors like @hourly and @every 10m). Defaults to 5 minutes."
             },
             {
                 "key": "MaxTextLength",
