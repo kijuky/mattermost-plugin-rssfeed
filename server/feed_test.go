@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,12 +160,54 @@ func TestFetchOGImage(t *testing.T) {
 		"/missing":  "",
 	}
 	for path, want := range cases {
-		if got := fetchOGImage(context.Background(), server.URL+path); got != want {
+		// The test server listens on a loopback address, which fetchOGImage's client refuses,
+		// so the extraction is tested through fetchOGImageFrom with a plain client.
+		if got := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient); got != want {
 			t.Errorf("%s: got %q, want %q", path, got, want)
 		}
 	}
 	if gotUserAgent != userAgent {
 		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent)
+	}
+}
+
+func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+	}))
+	defer server.Close()
+
+	// The test server listens on a loopback address, the way an item's link could point into
+	// the server's own network. The guarded client must refuse to connect to it.
+	if got := fetchOGImage(context.Background(), server.URL); got != "" {
+		t.Errorf("fetchOGImage = %q, want no image from an internal address", got)
+	}
+	if hits != 0 {
+		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+func TestIsPublicAddress(t *testing.T) {
+	public := []string{"8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}
+	internal := []string{
+		"127.0.0.1", "::1", "::ffff:127.0.0.1", // loopback
+		"10.0.0.5", "172.16.0.1", "192.168.1.1", "fc00::1", // private
+		"169.254.169.254", "fe80::1", // link-local, e.g. cloud metadata
+		"0.0.0.0", "::", // unspecified
+		"224.0.0.1", "ff02::1", "255.255.255.255", // multicast and broadcast
+		"100.64.0.1", "::ffff:100.64.0.1", // carrier-grade NAT
+	}
+	for _, s := range public {
+		if !isPublicAddress(net.ParseIP(s)) {
+			t.Errorf("%s: expected a public address", s)
+		}
+	}
+	for _, s := range internal {
+		if isPublicAddress(net.ParseIP(s)) {
+			t.Errorf("%s: expected an internal address", s)
+		}
 	}
 }
 

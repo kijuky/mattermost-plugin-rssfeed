@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -198,14 +200,23 @@ const ogImageTimeout = 10 * time.Second
 
 // fetchOGImage returns the og:image URL of an article page, or "" when the page has none or
 // cannot be read. Feeds often leave the image out and the page names it in its head instead.
+// The page is fetched with ogImageClient, which refuses internal addresses, so that a feed
+// item's link, which the feed itself controls, cannot make the server fetch from a network
+// the server belongs to.
 func fetchOGImage(ctx context.Context, pageURL string) string {
+	return fetchOGImageFrom(ctx, pageURL, ogImageClient())
+}
+
+// fetchOGImageFrom reads an article page with the given client and returns the URL of its
+// first og:image meta tag, or "" when the page has none or cannot be read
+func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) string {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return ""
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return ""
 	}
@@ -216,6 +227,59 @@ func fetchOGImage(ctx context.Context, pageURL string) string {
 	}
 
 	return ogImageInPage(resp.Body, pageURL)
+}
+
+// ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
+// that are not publicly reachable. Every redirect hop is dialed through the same check, so a
+// page cannot lead the server to an internal address through a redirect either.
+func ogImageClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = publicDialContext
+	return &http.Client{Transport: transport}
+}
+
+// publicDialContext resolves addr and dials it only when every address it resolves to is
+// public. Dialing the resolved addresses rather than the name closes the window in which a
+// second lookup could return a different one.
+func publicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if !isPublicAddress(ip.IP) {
+			return nil, fmt.Errorf("%s: %s is not a public address", host, ip.IP)
+		}
+	}
+
+	var dialer net.Dialer
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%s: no address", host)
+	}
+	return nil, lastErr
+}
+
+// cgnat is the carrier-grade NAT range of RFC 6598. It is not routed on the internet, but
+// mesh networks such as Tailscale use it, so it counts as internal here.
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// isPublicAddress reports whether an address can be reached from the public internet.
+// Loopback, private, link-local, multicast, unspecified, broadcast and carrier-grade NAT
+// addresses cannot, and are refused.
+func isPublicAddress(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
 }
 
 // ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
