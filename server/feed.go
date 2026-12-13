@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +23,13 @@ import (
 // maxSeen limits how many keys are kept for items that are no longer in the feed
 const maxSeen = 500
 
+// userAgent identifies the plugin to the sites it fetches, in the usual
+// Product/Version (comment) form. Go does not send a User-Agent by default and some
+// sites (e.g. Wikimedia) reject such requests with 403.
+func userAgent() string {
+	return manifest.ID + "/" + manifest.Version + " (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
+}
+
 // fetchFeed downloads and parses a feed. The feed URL itself is not checked here, because
 // subscriptions registered before http was refused still have to be read. Redirects are
 // checked: when allowHTTP is false, a feed that redirects to an http URL is refused before
@@ -28,6 +39,7 @@ func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Fee
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent())
 
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -135,22 +147,30 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 	return sorted
 }
 
-// thumbnailURL returns the URL of an image for the item, or "" when it has none. Feeds name
-// thumbnails differently, so look at media:thumbnail (also inside media:group, as on YouTube)
-// and hatena:imageurl before the image that gofeed finds itself.
-func thumbnailURL(item *gofeed.Item) string {
-	media := item.Extensions["media"]
-	if url := thumbnailAttr(media["thumbnail"]); url != "" {
-		return url
+// thumbnailURL returns the URL of an image for the item as an absolute URL, or "" when it has
+// none. Feeds may give the image as a path on their own site, and Mattermost has no way to
+// tell where such a path lives, so resolve it against the URL the feed was fetched from.
+func thumbnailURL(item *gofeed.Item, feedURL string) string {
+	image := itemImage(item)
+	if image == "" {
+		return ""
 	}
-	for _, group := range media["group"] {
-		if url := thumbnailAttr(group.Children["thumbnail"]); url != "" {
+	return absoluteURL(feedURL, image)
+}
+
+// imageHints are fragments of extension element names that suggest the element holds an
+// image URL. Feeds name image elements differently and under namespaces of their own, so
+// match the name instead of listing the sites. A thumbnail is the feed's own image for the
+// item, so elements named like a thumbnail come before the other image elements.
+var imageHints = []string{"thumb", "imag", "img"}
+
+// itemImage returns the URL of an image for the item, or "" when it has none: the first
+// extension element whose name says image, then the image gofeed finds itself, then the
+// first image in the item's HTML
+func itemImage(item *gofeed.Item) string {
+	for _, hint := range imageHints {
+		if url := extensionImage(item.Extensions, hint); url != "" {
 			return url
-		}
-	}
-	for _, image := range item.Extensions["hatena"]["imageurl"] {
-		if image.Value != "" {
-			return image.Value
 		}
 	}
 	if item.Image != nil {
@@ -186,13 +206,177 @@ func firstImage(body string) string {
 	}
 }
 
-func thumbnailAttr(thumbnails []ext.Extension) string {
-	for _, thumbnail := range thumbnails {
-		if url := thumbnail.Attrs["url"]; url != "" {
+// extensionImage returns the URL of the first extension element whose name holds hint, or
+// "" when it has none. Extensions live under the namespace prefix the feed declares, which
+// differs between feeds, so walk every prefix and element name in sorted order, children
+// included, to keep the result independent of Go's random map iteration.
+func extensionImage(extensions ext.Extensions, hint string) string {
+	for _, prefix := range slices.Sorted(maps.Keys(extensions)) {
+		if url := elementsImage(extensions[prefix], hint); url != "" {
 			return url
 		}
 	}
 	return ""
+}
+
+// elementsImage returns the URL of the first element, or of one of its children, whose name
+// holds hint, or "" when it has none
+func elementsImage(elements map[string][]ext.Extension, hint string) string {
+	for _, name := range slices.Sorted(maps.Keys(elements)) {
+		for _, element := range elements[name] {
+			if strings.Contains(strings.ToLower(name), hint) {
+				if url := imageURL(element); url != "" {
+					return url
+				}
+			}
+			if url := elementsImage(element.Children, hint); url != "" {
+				return url
+			}
+		}
+	}
+	return ""
+}
+
+// imageURL returns the URL an extension element holds, in its url attribute or as its text
+func imageURL(element ext.Extension) string {
+	if url := element.Attrs["url"]; url != "" {
+		return url
+	}
+	return element.Value
+}
+
+// maxOGImageBody limits how much of an article page is read for its og:image tag, which
+// sites put in the head
+const maxOGImageBody = 1 << 20
+
+// ogImageTimeout bounds a single article page fetch, so one slow page cannot use up the whole
+// time a feed gets
+const ogImageTimeout = 10 * time.Second
+
+// fetchOGImage returns the og:image URL of an article page, or "" when the page has none or
+// cannot be read. Feeds often leave the image out and the page names it in its head instead.
+// The page is fetched with ogImageClient, which refuses internal addresses, so that a feed
+// item's link, which the feed itself controls, cannot make the server fetch from a network
+// the server belongs to.
+func fetchOGImage(ctx context.Context, pageURL string) string {
+	return fetchOGImageFrom(ctx, pageURL, ogImageClient())
+}
+
+// fetchOGImageFrom reads an article page with the given client and returns the URL of its
+// first og:image meta tag, or "" when the page has none or cannot be read
+func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", userAgent())
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+
+	return ogImageInPage(resp.Body, pageURL)
+}
+
+// ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
+// that are not publicly reachable. Every redirect hop is dialed through the same check, so a
+// page cannot lead the server to an internal address through a redirect either.
+func ogImageClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = publicDialContext
+	return &http.Client{Transport: transport}
+}
+
+// publicDialContext resolves addr and dials it only when every address it resolves to is
+// public. Dialing the resolved addresses rather than the name closes the window in which a
+// second lookup could return a different one.
+func publicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if !isPublicAddress(ip.IP) {
+			return nil, fmt.Errorf("%s: %s is not a public address", host, ip.IP)
+		}
+	}
+
+	var dialer net.Dialer
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%s: no address", host)
+	}
+	return nil, lastErr
+}
+
+// cgnat is the carrier-grade NAT range of RFC 6598. It is not routed on the internet, but
+// mesh networks such as Tailscale use it, so it counts as internal here.
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// isPublicAddress reports whether an address can be reached from the public internet.
+// Loopback, private, link-local, multicast, unspecified, broadcast and carrier-grade NAT
+// addresses cannot, and are refused.
+func isPublicAddress(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
+}
+
+// ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
+// against pageURL, or "" when the body has none
+func ogImageInPage(body io.Reader, pageURL string) string {
+	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "meta" {
+				continue
+			}
+			ogImage, content := false, ""
+			for _, attr := range token.Attr {
+				switch attr.Key {
+				case "property", "name":
+					ogImage = attr.Val == "og:image"
+				case "content":
+					content = attr.Val
+				}
+			}
+			if ogImage && content != "" {
+				return absoluteURL(pageURL, content)
+			}
+		}
+	}
+}
+
+// absoluteURL makes an image URL absolute against the page or feed it was found on
+func absoluteURL(pageURL, image string) string {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return image
+	}
+	ref, err := url.Parse(image)
+	if err != nil {
+		return image
+	}
+	return base.ResolveReference(ref).String()
 }
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
