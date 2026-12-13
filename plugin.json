@@ -34,6 +34,24 @@
                 "type": "bool",
                 "default": false,
                 "help_text": "http feeds are read without encryption, so /feed subscribe refuses http:// URLs by default. Check this box to accept http feed registrations. Defaults to off."
+            },
+            {
+                "key": "TranslateTarget",
+                "display_name": "Target language for translated posts",
+                "type": "text",
+                "help_text": "When a feed is written in another language, its title and text are translated into this language (for example ja) before posting. Leave empty to post the original text. Requires a translation endpoint below."
+            },
+            {
+                "key": "TranslateEndpoint",
+                "display_name": "Translation endpoint",
+                "type": "text",
+                "help_text": "The address of a LibreTranslate compatible /translate endpoint, for example http://libretranslate:5000/translate. Leave empty to post the original text."
+            },
+            {
+                "key": "TranslateAPIKey",
+                "display_name": "Translation API key",
+                "type": "text",
+                "help_text": "The API key of the translation endpoint, if it requires one."
             }
         ]
     }
