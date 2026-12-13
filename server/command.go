@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -38,6 +40,20 @@ func getCommandResponse(responseType, text string) *model.CommandResponse {
 		Text:         text,
 		Type:         model.PostTypeDefault,
 	}
+}
+
+// feedURLAllowed refuses feed URLs that would be read over plain http, unless the System
+// Console setting AllowHTTP is checked. http feeds travel without encryption, so they are
+// not accepted by default.
+func feedURLAllowed(rawURL string, allowHTTP bool) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("not a valid URL: %s", rawURL)
+	}
+	if u.Scheme == "http" && !allowHTTP {
+		return errors.New("feeds over http are not accepted; use an https URL, or check \"Accept feed URLs that use http\" in the RSSFeed plugin settings")
+	}
+	return nil
 }
 
 // ExecuteCommand will execute commands ...
@@ -82,10 +98,14 @@ func (p *RSSFeedPlugin) ExecuteCommand(c *plugin.Context, args *model.CommandArg
 
 		url := parameters[0]
 
+		if err := feedURLAllowed(url, p.getConfiguration().AllowHTTP); err != nil {
+			return getCommandResponse(model.CommandResponseTypeEphemeral, err.Error()), nil
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
 		defer cancel()
 
-		if _, err := fetchFeed(ctx, url); err != nil {
+		if _, err := fetchFeed(ctx, url, p.getConfiguration().AllowHTTP); err != nil {
 			return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Could not read a feed from %s: %s", url, err.Error())), nil
 		}
 

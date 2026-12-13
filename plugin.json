@@ -27,6 +27,13 @@
                 "type": "number",
                 "default": 100,
                 "help_text": "Longer summaries and contents are cut at about this many characters. Set 0 to post the whole text. Defaults to 100."
+            },
+            {
+                "key": "AllowHTTP",
+                "display_name": "Accept feed URLs that use http",
+                "type": "bool",
+                "default": false,
+                "help_text": "http feeds are read without encryption, so /feed subscribe refuses http:// URLs by default. Check this box to accept http feed registrations. Defaults to off."
             }
         ]
     }

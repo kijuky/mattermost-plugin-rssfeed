@@ -30,15 +30,27 @@ func userAgent() string {
 	return manifest.ID + "/" + manifest.Version + " (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 }
 
-// fetchFeed downloads and parses a feed
-func fetchFeed(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
+// fetchFeed downloads and parses a feed. The feed URL itself is not checked here, because
+// subscriptions registered before http was refused still have to be read. Redirects are
+// checked: when allowHTTP is false, a feed that redirects to an http URL is refused before
+// the http request is made, so that an https URL cannot lead to an unencrypted feed.
+func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Feed, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent())
 
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Scheme == "http" && !allowHTTP {
+				return fmt.Errorf("redirect to http is not accepted: %s", req.URL)
+			}
+			return nil
+		},
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

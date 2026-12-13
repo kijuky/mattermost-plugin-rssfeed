@@ -349,7 +349,7 @@ func TestFetchFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed")
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,8 +361,42 @@ func TestFetchFeed(t *testing.T) {
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
-		if _, err := fetchFeed(context.Background(), server.URL+path); err == nil {
+		if _, err := fetchFeed(context.Background(), server.URL+path, false); err == nil {
 			t.Errorf("expected an error for %s", path)
 		}
+	}
+}
+
+func TestFetchFeedRedirectsToHTTP(t *testing.T) {
+	var feedHits int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, server.URL+"/feed", http.StatusFound)
+		case "/feed":
+			feedHits++
+			w.Write([]byte(rss1Feed))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	// The redirect target is the plain http test server, so an https URL cannot show it;
+	// what matters is that the client refuses to follow a redirect to http.
+	if _, err := fetchFeed(context.Background(), server.URL+"/redirect", false); err == nil {
+		t.Error("expected an error when a feed redirects to http and http is not allowed")
+	}
+	if feedHits != 0 {
+		t.Errorf("expected no request to the http target, got %d", feedHits)
+	}
+
+	feed, err := fetchFeed(context.Background(), server.URL+"/redirect", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Items) != 3 {
+		t.Fatalf("unexpected feed: %v", feed)
 	}
 }
