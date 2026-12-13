@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +21,10 @@ import (
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
 const maxSeen = 500
+
+// userAgent identifies the plugin to the sites it fetches. Go does not send a User-Agent
+// by default and some sites (e.g. Wikimedia) reject such requests with 403.
+const userAgent = "mattermost-plugin-rssfeed (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 
 // fetchFeed downloads and parses a feed
 func fetchFeed(ctx context.Context, feedURL string) (*gofeed.Feed, error) {
@@ -180,6 +188,140 @@ func thumbnailAttr(thumbnails []ext.Extension) string {
 		}
 	}
 	return ""
+}
+
+// maxOGImageBody limits how much of an article page is read for its og:image tag, which
+// sites put in the head
+const maxOGImageBody = 1 << 20
+
+// ogImageTimeout bounds a single article page fetch, so one slow page cannot use up the whole
+// time a feed gets
+const ogImageTimeout = 10 * time.Second
+
+// fetchOGImage returns the og:image URL of an article page, or "" when the page has none or
+// cannot be read. Feeds often leave the image out and the page names it in its head instead.
+// The page is fetched with ogImageClient, which refuses internal addresses, so that a feed
+// item's link, which the feed itself controls, cannot make the server fetch from a network
+// the server belongs to.
+func fetchOGImage(ctx context.Context, pageURL string) string {
+	return fetchOGImageFrom(ctx, pageURL, ogImageClient())
+}
+
+// fetchOGImageFrom reads an article page with the given client and returns the URL of its
+// first og:image meta tag, or "" when the page has none or cannot be read
+func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", userAgent)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+
+	return ogImageInPage(resp.Body, pageURL)
+}
+
+// ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
+// that are not publicly reachable. Every redirect hop is dialed through the same check, so a
+// page cannot lead the server to an internal address through a redirect either.
+func ogImageClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = publicDialContext
+	return &http.Client{Transport: transport}
+}
+
+// publicDialContext resolves addr and dials it only when every address it resolves to is
+// public. Dialing the resolved addresses rather than the name closes the window in which a
+// second lookup could return a different one.
+func publicDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if !isPublicAddress(ip.IP) {
+			return nil, fmt.Errorf("%s: %s is not a public address", host, ip.IP)
+		}
+	}
+
+	var dialer net.Dialer
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%s: no address", host)
+	}
+	return nil, lastErr
+}
+
+// cgnat is the carrier-grade NAT range of RFC 6598. It is not routed on the internet, but
+// mesh networks such as Tailscale use it, so it counts as internal here.
+var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
+// isPublicAddress reports whether an address can be reached from the public internet.
+// Loopback, private, link-local, multicast, unspecified, broadcast and carrier-grade NAT
+// addresses cannot, and are refused.
+func isPublicAddress(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !cgnat.Contains(ip)
+}
+
+// ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
+// against pageURL, or "" when the body has none
+func ogImageInPage(body io.Reader, pageURL string) string {
+	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "meta" {
+				continue
+			}
+			ogImage, content := false, ""
+			for _, attr := range token.Attr {
+				switch attr.Key {
+				case "property", "name":
+					ogImage = attr.Val == "og:image"
+				case "content":
+					content = attr.Val
+				}
+			}
+			if ogImage && content != "" {
+				return absoluteURL(pageURL, content)
+			}
+		}
+	}
+}
+
+// absoluteURL makes an image URL absolute against the page it was found on
+func absoluteURL(pageURL, image string) string {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return image
+	}
+	ref, err := url.Parse(image)
+	if err != nil {
+		return image
+	}
+	return base.ResolveReference(ref).String()
 }
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
