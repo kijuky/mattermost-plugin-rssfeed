@@ -211,8 +211,8 @@ func TestFetchOGImage(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", path, got, want)
 		}
 	}
-	if gotUserAgent != userAgent {
-		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent)
+	if gotUserAgent != userAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
 	}
 }
 
@@ -335,7 +335,9 @@ func TestMaxTextLength(t *testing.T) {
 }
 
 func TestFetchFeed(t *testing.T) {
+	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
 		switch r.URL.Path {
 		case "/feed":
 			w.Write([]byte(rss1Feed))
@@ -353,6 +355,9 @@ func TestFetchFeed(t *testing.T) {
 	}
 	if len(feed.Items) != 3 {
 		t.Fatalf("unexpected feed: %v", feed)
+	}
+	if gotUserAgent != userAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
