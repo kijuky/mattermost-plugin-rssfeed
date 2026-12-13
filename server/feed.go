@@ -4,9 +4,15 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	html2md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/mmcdole/gofeed"
+	ext "github.com/mmcdole/gofeed/extensions"
+	"golang.org/x/net/html"
 )
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
@@ -114,4 +120,157 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 		return itemTime(a).Compare(*itemTime(b))
 	})
 	return sorted
+}
+
+// thumbnailURL returns the URL of an image for the item, or "" when it has none. Feeds name
+// thumbnails differently, so look at media:thumbnail (also inside media:group, as on YouTube)
+// and hatena:imageurl before the image that gofeed finds itself.
+func thumbnailURL(item *gofeed.Item) string {
+	media := item.Extensions["media"]
+	if url := thumbnailAttr(media["thumbnail"]); url != "" {
+		return url
+	}
+	for _, group := range media["group"] {
+		if url := thumbnailAttr(group.Children["thumbnail"]); url != "" {
+			return url
+		}
+	}
+	for _, image := range item.Extensions["hatena"]["imageurl"] {
+		if image.Value != "" {
+			return image.Value
+		}
+	}
+	if item.Image != nil {
+		return item.Image.URL
+	}
+	// gofeed does not look for images in Atom entries, which often carry them in the content
+	for _, body := range []string{item.Content, item.Description} {
+		if url := firstImage(body); url != "" {
+			return url
+		}
+	}
+	return ""
+}
+
+// firstImage returns the src of the first img element in the HTML, or "" when it has none
+func firstImage(body string) string {
+	tokenizer := html.NewTokenizer(strings.NewReader(body))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "img" {
+				continue
+			}
+			for _, attr := range token.Attr {
+				if attr.Key == "src" && attr.Val != "" {
+					return attr.Val
+				}
+			}
+		}
+	}
+}
+
+func thumbnailAttr(thumbnails []ext.Extension) string {
+	for _, thumbnail := range thumbnails {
+		if url := thumbnail.Attrs["url"]; url != "" {
+			return url
+		}
+	}
+	return ""
+}
+
+// itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
+// content when it has no summary
+// postText turns the HTML of an item into the text of its post. Text that fits in max characters
+// keeps its formatting as Markdown, images included, and showsImage reports whether it has any.
+// Longer text is cut as plain text instead, so that the cut never leaves a broken link or emphasis
+// behind. A max of 0 or less keeps the whole text.
+func postText(body string, max int) (text string, showsImage bool, err error) {
+	plain := plainText(body)
+	if max <= 0 || utf8.RuneCountInString(plain) <= max {
+		text, err = html2md.NewConverter("", true, nil).ConvertString(body)
+		return text, firstImage(body) != "", err
+	}
+	return escapeMarkdown(truncateText(plain, max)), false, nil
+}
+
+// blockElements end a line of text, so their text must not run into the text around them
+var blockElements = map[string]bool{
+	"br": true, "p": true, "div": true, "li": true, "tr": true, "td": true, "th": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"blockquote": true, "pre": true, "hr": true, "dt": true, "dd": true,
+}
+
+// plainText returns the text of the HTML with its whitespace collapsed into single spaces
+func plainText(body string) string {
+	var b strings.Builder
+	tokenizer := html.NewTokenizer(strings.NewReader(body))
+	skip := 0
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return strings.Join(strings.Fields(b.String()), " ")
+		case html.TextToken:
+			if skip == 0 {
+				b.Write(tokenizer.Text())
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, _ := tokenizer.TagName()
+			switch tag := string(name); {
+			case tag == "script" || tag == "style":
+				skip++
+			case blockElements[tag]:
+				b.WriteByte(' ')
+			}
+		case html.EndTagToken:
+			name, _ := tokenizer.TagName()
+			switch tag := string(name); {
+			case (tag == "script" || tag == "style") && skip > 0:
+				skip--
+			case blockElements[tag]:
+				b.WriteByte(' ')
+			}
+		}
+	}
+}
+
+// truncateText shortens plain text to max characters, cutting at a space when one is near the
+// end, and marks the cut with an ellipsis
+func truncateText(text string, max int) string {
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	end := max
+	if space := strings.LastIndexFunc(string(runes[:max+1]), unicode.IsSpace); space >= 0 {
+		if at := utf8.RuneCountInString(string(runes[:max+1])[:space]); at > max*2/3 {
+			end = at
+		}
+	}
+	return strings.TrimRightFunc(string(runes[:end]), unicode.IsSpace) + "…"
+}
+
+// markdownSpecial holds the characters that Markdown may read as formatting
+const markdownSpecial = "\\`*_{}[]()#+-.!|<>~"
+
+// escapeMarkdown makes plain text show as it is when read as Markdown
+func escapeMarkdown(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		if strings.ContainsRune(markdownSpecial, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func itemBody(item *gofeed.Item) string {
+	if strings.TrimSpace(item.Description) != "" {
+		return item.Description
+	}
+	return item.Content
 }

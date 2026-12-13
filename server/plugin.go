@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	html2md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mmcdole/gofeed"
@@ -118,19 +117,17 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 }
 
 func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
-	converter := html2md.NewConverter("", true, nil)
-
-	description, err := converter.ConvertString(feedItem.Description)
+	text, showsImage, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
-		description = ""
+		text = ""
+	}
+	// the text already shows the image, so a second one below it would only repeat it
+	image := ""
+	if !showsImage {
+		image = thumbnailURL(feedItem)
 	}
 
-	content, err := converter.ConvertString(feedItem.Content)
-	if err != nil {
-		p.API.LogError(err.Error())
-		content = ""
-	}
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
@@ -140,10 +137,11 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 				{
 					Title:      feedItem.Title,
 					TitleLink:  feedItem.Link,
-					Text:       description + "\n" + content,
+					Text:       text,
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
+					ImageURL:   image,
 				},
 			},
 		},
