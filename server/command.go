@@ -103,7 +103,7 @@ func (p *RSSFeedPlugin) ExecuteCommand(c *plugin.Context, args *model.CommandArg
 		ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
 		defer cancel()
 
-		if _, err := fetchFeed(ctx, url); err != nil {
+		if _, err := fetchFeed(ctx, url, p.getConfiguration().AllowHTTP); err != nil {
 			return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Could not read a feed from %s: %s", url, err.Error())), nil
 		}
 

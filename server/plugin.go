@@ -84,7 +84,7 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	newFeed, err := fetchFeed(ctx, subscription.URL)
+	newFeed, err := fetchFeed(ctx, subscription.URL, p.getConfiguration().AllowHTTP)
 	if err != nil {
 		return fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
