@@ -294,13 +294,10 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		showsImage = false
 	}
 	// The text shows the image when it fits; postImage picks the image, so that a post
-	// never carries two. The image goes into the text as Markdown rather than the
-	// attachment's image_url, because Android only draws an attachment image the post
-	// metadata lists, and the server lists none for attachment images. The image's size is
-	// read from its header and named after it in the Markdown, so that every client draws
-	// the image at its natural size without waiting for the server's measurement. An
-	// article page that cannot be read is logged with what it answered, and the image in
-	// the item's own HTML goes below the text when there is one.
+	// never carries two. The image's size is read from its header and named after it in
+	// Post.Message Markdown, where Mattermost can include it in the post's image metadata
+	// for Android. An article page that cannot be read is logged with what it answered,
+	// and the image in the item's own HTML goes below the text when there is one.
 	client := ogImageClient()
 	image, err := postImage(ctx, feedItem, feedURL, showsImage, client)
 	if err != nil {
@@ -308,8 +305,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			"url", feedItem.Link,
 			"error", err.Error())
 	}
+	var width, height int
 	if image != "" {
-		width, height, err := fetchImageSize(ctx, image, client)
+		width, height, err = fetchImageSize(ctx, image, client)
 		if err != nil {
 			// Without the size the image still goes out, just without its natural
 			// dimensions named after it.
@@ -317,13 +315,18 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 				"url", image,
 				"error", err.Error())
 		}
-		text = appendImage(text, image, width, height)
 	}
+	// Keep the image in Post.Message. Mattermost derives post image metadata from the
+	// message Markdown, while Android does not discover images inside an attachment's
+	// Text field. The attachment keeps the feed summary; the inline image is rendered
+	// alongside it by clients that support post image metadata.
+	message := appendImage("", image, width, height)
 
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
 		Type:      model.PostTypeMessageAttachment,
+		Message:   message,
 		Props: map[string]interface{}{
 			"attachments": []*model.MessageAttachment{
 				{
