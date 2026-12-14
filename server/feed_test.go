@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -419,6 +423,196 @@ func TestPostImageRefusesInternalAddresses(t *testing.T) {
 	}
 }
 
+// pngOf returns the bytes of a PNG image of the given size
+func pngOf(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, width, height)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestFetchImageSize(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       []byte
+		status     int
+		wantWidth  int
+		wantHeight int
+		wantErr    bool
+	}{
+		{"a PNG gives its size", pngOf(t, 64, 48), 0, 64, 48, false},
+		{"a body that is no image has no size", []byte("not an image"), 0, 0, 0, true},
+		{"an error answer has no size", nil, http.StatusNotFound, 0, 0, true},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.status != 0 {
+				w.WriteHeader(c.status)
+				return
+			}
+			w.Write(c.body)
+		}))
+		width, height, err := fetchImageSize(context.Background(), server.URL, http.DefaultClient)
+		server.Close()
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("%s: expected an error, got %dx%d", c.name, width, height)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", c.name, err)
+			continue
+		}
+		if width != c.wantWidth || height != c.wantHeight {
+			t.Errorf("%s: got %dx%d, want %dx%d", c.name, width, height, c.wantWidth, c.wantHeight)
+		}
+	}
+}
+
+func TestFetchImageSizeRefusesInternalAddresses(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write(pngOf(t, 1, 1))
+	}))
+	defer server.Close()
+
+	// The guarded client must refuse an image on a loopback address the way it refuses an
+	// article page on one.
+	_, _, err := fetchImageSize(context.Background(), server.URL, ogImageClient())
+	if err == nil {
+		t.Errorf("expected an error from the refused address")
+	}
+	if hits != 0 {
+		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+// minimalWebPOf returns the bytes of the smallest lossless WebP image of the given size: a
+// RIFF/WEBP container with one VP8L chunk carrying nothing but its header, which names the
+// size and needs no more for a decoder to read it.
+func minimalWebPOf(t *testing.T, width, height int) []byte {
+	t.Helper()
+	// The VP8L header: a 0x2f signature, then width-1, height-1, alpha and version packed
+	// into 28 little-endian bits.
+	v := uint32(width-1) | uint32(height-1)<<14
+	header := []byte{0x2f, byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)}
+	length := make([]byte, 4)
+	binary.LittleEndian.PutUint32(length, uint32(len(header)))
+
+	chunk := append([]byte("VP8L"), length...)
+	chunk = append(chunk, header...)
+	body := append([]byte("WEBP"), chunk...)
+
+	var size [4]byte
+	binary.LittleEndian.PutUint32(size[:], uint32(len(body)))
+	return append(append([]byte("RIFF"), size[:]...), body...)
+}
+
+func TestFetchImageSizeWebP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/webp")
+		w.Write(minimalWebPOf(t, 64, 48))
+	}))
+	defer server.Close()
+
+	width, height, err := fetchImageSize(context.Background(), server.URL, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if width != 64 || height != 48 {
+		t.Errorf("got %dx%d, want 64x48", width, height)
+	}
+}
+
+func TestFetchImageSizeSVG(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		contentType string
+		wantWidth   int
+		wantHeight  int
+		wantErr     bool
+	}{
+		{
+			"bare numbers are pixel sizes",
+			`<svg width="64" height="48" xmlns="http://www.w3.org/2000/svg"></svg>`,
+			"image/svg+xml", 64, 48, false,
+		},
+		{
+			"the px suffix counts too",
+			`<svg width="12.5px" height="800px"></svg>`,
+			"image/svg+xml", 12, 800, false,
+		},
+		{
+			"a prologue and a comment come before the tag",
+			"<?xml version=\"1.0\"?>\n<!-- a comment -->\n<svg width=\"100\" height=\"50\"></svg>",
+			"image/svg+xml", 100, 50, false,
+		},
+		{
+			// Inkscape writes A4 pages in millimetres; at 96 pixels to the inch,
+			// 210mm is 793px and 297mm is 1122px.
+			"millimetres convert at 96 to the inch",
+			`<svg width="210mm" height="297mm"></svg>`,
+			"image/svg+xml", 793, 1122, false,
+		},
+		{
+			"the other absolute units convert too: 1in is 96px, 72pt is 96px, 2pc is 32px",
+			`<svg width="1in" height="72pt"></svg>`,
+			"image/svg+xml", 96, 96, false,
+		},
+		{
+			"centimetres and picas convert too: 2pc is 32px, 2.54cm is 96px",
+			`<svg width="2pc" height="2.54cm"></svg>`,
+			"image/svg+xml", 32, 96, false,
+		},
+		{
+			"a percentage names no pixels",
+			`<svg width="100%" height="100%"></svg>`,
+			"image/svg+xml", 0, 0, false,
+		},
+		{
+			"a viewBox alone names no pixels",
+			`<svg viewBox="0 0 100 50"></svg>`,
+			"image/svg+xml", 0, 0, false,
+		},
+		{
+			// The size is read from the document only when its content type says SVG;
+			// without it the body goes to the decoders, which know no SVG.
+			"an SVG without its content type has no size",
+			`<svg width="64" height="48"></svg>`,
+			"", 0, 0, true,
+		},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.contentType != "" {
+				w.Header().Set("Content-Type", c.contentType)
+			}
+			w.Write([]byte(c.body))
+		}))
+		width, height, err := fetchImageSize(context.Background(), server.URL, http.DefaultClient)
+		server.Close()
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("%s: expected an error, got %dx%d", c.name, width, height)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", c.name, err)
+			continue
+		}
+		if width != c.wantWidth || height != c.wantHeight {
+			t.Errorf("%s: got %dx%d, want %dx%d", c.name, width, height, c.wantWidth, c.wantHeight)
+		}
+	}
+}
+
 func TestPostImage(t *testing.T) {
 	var articleHits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -622,20 +816,24 @@ func TestPostText(t *testing.T) {
 
 func TestAppendImage(t *testing.T) {
 	cases := []struct {
-		name string
-		text string
-		url  string
-		want string
+		name   string
+		text   string
+		url    string
+		width  int
+		height int
+		want   string
 	}{
-		{"no image keeps the text", "hello", "", "hello"},
-		{"image alone when the text is empty", "", "https://example.com/a.png", "![](https://example.com/a.png)"},
-		{"image below the text", "hello", "https://example.com/a.png", "hello\n\n![](https://example.com/a.png)"},
-		{"blank text counts as empty", "  ", "https://example.com/a.png", "![](https://example.com/a.png)"},
-		{"a space in the URL is encoded", "hello", "https://example.com/a b.png", "hello\n\n![](https://example.com/a%20b.png)"},
-		{"parentheses in the URL are encoded", "hello", "https://example.com/a_(b).png", "hello\n\n![](https://example.com/a_%28b%29.png)"},
+		{"no image keeps the text", "hello", "", 0, 0, "hello"},
+		{"image alone when the text is empty", "", "https://example.com/a.png", 0, 0, "![](https://example.com/a.png)"},
+		{"image below the text", "hello", "https://example.com/a.png", 0, 0, "hello\n\n![](https://example.com/a.png)"},
+		{"blank text counts as empty", "  ", "https://example.com/a.png", 0, 0, "![](https://example.com/a.png)"},
+		{"a space in the URL is encoded", "hello", "https://example.com/a b.png", 0, 0, "hello\n\n![](https://example.com/a%20b.png)"},
+		{"parentheses in the URL are encoded", "hello", "https://example.com/a_(b).png", 0, 0, "hello\n\n![](https://example.com/a_%28b%29.png)"},
+		{"the size is named after the URL", "hello", "https://example.com/a.png", 640, 480, "hello\n\n![](https://example.com/a.png =640x480)"},
+		{"an unknown size leaves the size out", "hello", "https://example.com/a.png", 0, 480, "hello\n\n![](https://example.com/a.png)"},
 	}
 	for _, c := range cases {
-		if got := appendImage(c.text, c.url); got != c.want {
+		if got := appendImage(c.text, c.url, c.width, c.height); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
