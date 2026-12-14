@@ -245,8 +245,8 @@ func TestFetchOGImage(t *testing.T) {
 		"/missing":  "",
 	}
 	for path, want := range cases {
-		// The test server listens on a loopback address, which fetchOGImage's client refuses,
-		// so the extraction is tested through fetchOGImageFrom with a plain client.
+		// The test server listens on a loopback address, which postImage's production client
+		// refuses, so the extraction is tested through fetchOGImageFrom with a plain client.
 		if got := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient); got != want {
 			t.Errorf("%s: got %q, want %q", path, got, want)
 		}
@@ -256,7 +256,7 @@ func TestFetchOGImage(t *testing.T) {
 	}
 }
 
-func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
+func TestPostImageRefusesInternalAddresses(t *testing.T) {
 	var hits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
@@ -264,13 +264,80 @@ func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// The test server listens on a loopback address, the way an item's link could point into
+	// The item's link points at a loopback address, the way an item's link could point into
 	// the server's own network. The guarded client must refuse to connect to it.
-	if got := fetchOGImage(context.Background(), server.URL); got != "" {
-		t.Errorf("fetchOGImage = %q, want no image from an internal address", got)
+	item := &gofeed.Item{Link: server.URL}
+	if got := postImage(context.Background(), item, "https://example.com/feed.xml", false, ogImageClient()); got != "" {
+		t.Errorf("postImage = %q, want no image from an internal address", got)
 	}
 	if hits != 0 {
 		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+func TestPostImage(t *testing.T) {
+	var articleHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		articleHits++
+		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+	}))
+	defer server.Close()
+
+	feedURL := "https://example.com/feed.xml"
+	// The article page is reached with a plain client, because the production client refuses
+	// the loopback address the test server listens on (see TestFetchOGImage).
+	itemWithLink := func(body string) *gofeed.Item {
+		source := `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>` + server.URL + `/article</link>` + body + `</item>
+</channel></rss>`
+		return parse(t, source).Items[0]
+	}
+	descriptionWithImage := `<description><![CDATA[<p><img src="https://example.com/desc.png" width="60" height="60" align="left" />Text</p>]]></description>`
+	enclosure := `<enclosure url="https://example.com/enclosure.png" type="image/png" length="0"/>`
+
+	cases := []struct {
+		name       string
+		item       *gofeed.Item
+		showsImage bool
+		want       string
+		wantHits   int
+	}{
+		{
+			// An image in the text is the post's only image, even when the feed also names
+			// one and the article page names one too.
+			"the image in the text is the post's only image",
+			itemWithLink(descriptionWithImage + enclosure), true, "", 0,
+		},
+		{
+			"the feed's image comes before the article page",
+			itemWithLink(enclosure), false, "https://example.com/enclosure.png", 0,
+		},
+		{
+			// Long text is cut as plain text, so the image in it is attached instead.
+			"the image in the text is found when the text was cut",
+			itemWithLink(descriptionWithImage), false, "https://example.com/desc.png", 0,
+		},
+		{
+			"the article page's og:image is the last resort",
+			itemWithLink(""), false, "https://example.com/og.png", 1,
+		},
+	}
+	for _, c := range cases {
+		articleHits = 0
+		if got := postImage(context.Background(), c.item, feedURL, c.showsImage, http.DefaultClient); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		if articleHits != c.wantHits {
+			t.Errorf("%s: article page requests = %d, want %d", c.name, articleHits, c.wantHits)
+		}
+	}
+
+	// Without an image and without a link there is nothing to attach.
+	noLink := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><description>Text</description></item>
+</channel></rss>`).Items[0]
+	if got := postImage(context.Background(), noLink, feedURL, false, http.DefaultClient); got != "" {
+		t.Errorf("expected no image without a link, got %q", got)
 	}
 }
 
