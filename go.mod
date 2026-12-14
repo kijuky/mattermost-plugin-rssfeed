@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/mattermost/mattermost/server/public v0.6.1
-	github.com/mmcdole/gofeed v1.6.0
+	github.com/mmcdole/gofeed v1.7.0
 	github.com/robfig/cron/v3 v3.0.1
 	golang.org/x/net v0.63.0
 )
