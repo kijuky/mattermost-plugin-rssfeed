@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"maps"
 	"net"
@@ -353,6 +357,11 @@ func imageURL(element ext.Extension) string {
 // sites put in the head
 const maxOGImageBody = 1 << 20
 
+// maxImageHeaderBytes limits how much of an image is read to learn its size. The size lives
+// in the header, so a body that has not yielded one by this point never will, and reading
+// on only serves whatever follows it.
+const maxImageHeaderBytes = 1 << 18
+
 // ogImageTimeout bounds a single article page fetch, so one slow page cannot use up the whole
 // time a feed gets
 const ogImageTimeout = 10 * time.Second
@@ -448,6 +457,40 @@ func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) 
 	}
 
 	return ogImageInPage(resp.Body, pageURL), false, nil
+}
+
+// fetchImageSize reads the head of an image and returns its width and height in pixels. The
+// size is named after the image in the post's Markdown (see appendImage), so that every
+// client draws the image at its natural size without waiting for the server to measure it,
+// which is the measurement mobile waits for before it draws the image. Only the header is
+// read (maxImageHeaderBytes), so the cost is one short request per post image. The client is
+// the guarded one (see ogImageClient), so an image URL cannot lead the server into its own
+// network either.
+func fetchImageSize(ctx context.Context, imageURL string, client *http.Client) (width, height int, err error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	req.Header.Set("User-Agent", userAgent())
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, 0, fmt.Errorf("image answered %s", resp.Status)
+	}
+
+	config, _, err := image.DecodeConfig(io.LimitReader(resp.Body, maxImageHeaderBytes))
+	if err != nil {
+		return 0, 0, err
+	}
+	return config.Width, config.Height, nil
 }
 
 // ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
@@ -547,13 +590,19 @@ func absoluteURL(pageURL, image string) string {
 
 // appendImage adds an image as Markdown below the text, which every client draws. Android
 // only draws an attachment's image_url when the post metadata lists the image, and the server
-// builds that list from the Markdown images in the text alone. An empty imageURL leaves the
-// text alone.
-func appendImage(text, imageURL string) string {
+// builds that list from the Markdown images in the text alone. Naming the image's size after
+// its URL keeps every client drawing it at its natural size even before the server has
+// measured it, which is the measurement mobile waits for. A size of 0 or less leaves the size
+// out, and an empty imageURL leaves the text alone.
+func appendImage(text, imageURL string, width, height int) string {
 	if imageURL == "" {
 		return text
 	}
-	image := "![](" + escapeImageURL(imageURL) + ")"
+	image := "![](" + escapeImageURL(imageURL)
+	if width > 0 && height > 0 {
+		image += " =" + strconv.Itoa(width) + "x" + strconv.Itoa(height)
+	}
+	image += ")"
 	if strings.TrimSpace(text) == "" {
 		return image
 	}
