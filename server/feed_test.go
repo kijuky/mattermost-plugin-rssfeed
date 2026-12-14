@@ -238,22 +238,100 @@ func TestFetchOGImage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cases := map[string]string{
-		"/article":  "https://example.com/og.png",
-		"/relative": server.URL + "/img/og.png",
-		"/plain":    "",
-		"/missing":  "",
+	cases := map[string]struct {
+		image   string
+		wantErr bool
+	}{
+		"/article":  {image: "https://example.com/og.png"},
+		"/relative": {image: server.URL + "/img/og.png"},
+		"/plain":    {},
+		"/missing":  {wantErr: true}, // 404 is a failure, not a page without an image
 	}
-	for path, want := range cases {
+	for path, tc := range cases {
 		// The test server listens on a loopback address, which fetchOGImage's client refuses,
 		// so the extraction is tested through fetchOGImageFrom with a plain client.
-		if got := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient); got != want {
-			t.Errorf("%s: got %q, want %q", path, got, want)
+		got, err := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient)
+		if got != tc.image {
+			t.Errorf("%s: got image %q, want %q", path, got, tc.image)
+		}
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: error = %v, want error: %v", path, err, tc.wantErr)
 		}
 	}
 	if gotUserAgent != userAgent() {
 		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
 	}
+}
+
+func TestFetchOGImageRetriesRateLimits(t *testing.T) {
+	shortRetryDelay(t)
+
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch hits {
+		case 1, 2:
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+		}
+	}))
+	defer server.Close()
+
+	got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("fetchOGImageFrom failed: %s", err)
+	}
+	if got != "https://example.com/og.png" {
+		t.Errorf("got %q, want the image of the page after the rate limits passed", got)
+	}
+	if hits != 3 {
+		t.Errorf("hits = %d, want 3", hits)
+	}
+}
+
+func TestFetchOGImageGivesUpAfterAttempts(t *testing.T) {
+	shortRetryDelay(t)
+
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient); err == nil {
+		t.Errorf("expected an error from the server failures, got image %q", got)
+	}
+	if hits != ogImageAttempts {
+		t.Errorf("hits = %d, want %d", hits, ogImageAttempts)
+	}
+}
+
+func TestFetchOGImageDoesNotRetryOtherStatuses(t *testing.T) {
+	shortRetryDelay(t)
+
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient); err == nil {
+		t.Errorf("expected an error, got image %q", got)
+	}
+	if hits != 1 {
+		t.Errorf("hits = %d, want 1: a status that is neither 429 nor 5xx is not fetched again", hits)
+	}
+}
+
+// shortRetryDelay makes the pause between attempts short, so the retry tests do not wait on it
+func shortRetryDelay(t *testing.T) {
+	t.Helper()
+	old := ogImageRetryDelay
+	ogImageRetryDelay = time.Millisecond
+	t.Cleanup(func() { ogImageRetryDelay = old })
 }
 
 func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
@@ -266,8 +344,12 @@ func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
 
 	// The test server listens on a loopback address, the way an item's link could point into
 	// the server's own network. The guarded client must refuse to connect to it.
-	if got := fetchOGImage(context.Background(), server.URL); got != "" {
+	got, err := fetchOGImage(context.Background(), server.URL)
+	if got != "" {
 		t.Errorf("fetchOGImage = %q, want no image from an internal address", got)
+	}
+	if err == nil {
+		t.Errorf("expected an error from the refused address")
 	}
 	if hits != 0 {
 		t.Errorf("expected no request to the internal address, got %d", hits)

@@ -156,7 +156,16 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 		items = items[len(items)-1:]
 	}
 
-	for _, item := range items {
+	// itemGap is the pause between two items of one feed. A site that rate-limits its
+	// article pages answers a burst of requests with a 429, so the posts of one feed are
+	// spaced out. The pause runs even after the context ends: the seen list is saved only
+	// after the loop, and stopping early would post these items again on the next check.
+	const itemGap = time.Second
+
+	for i, item := range items {
+		if i > 0 {
+			time.Sleep(itemGap)
+		}
 		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
 	}
 
@@ -190,7 +199,13 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if image == "" && feedItem.Link != "" {
 		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 		defer cancel()
-		image = fetchOGImage(fetchCtx, feedItem.Link)
+		fetched, err := fetchOGImage(fetchCtx, feedItem.Link)
+		if err != nil {
+			p.API.LogWarn("failed to fetch the image of an article page",
+				"url", feedItem.Link,
+				"error", err.Error())
+		}
+		image = fetched
 	}
 
 	post := &model.Post{
