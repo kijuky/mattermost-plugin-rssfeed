@@ -554,6 +554,18 @@ func TestItemBody(t *testing.T) {
 	if got := itemBody(&gofeed.Item{Title: "Title", Content: "Title"}); got != "" {
 		t.Errorf("content that repeats the title should be left out, got %q", got)
 	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "<p>The article body</p>"}); got != "<p>The article body</p>" {
+		t.Errorf("a summary that repeats the title should give way to fuller content, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "Title"}); got != "" {
+		t.Errorf("a summary and content that both repeat the title should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "A  title", Description: "<p>A title</p>"}); got != "" {
+		t.Errorf("whitespace inside a repeated title should not keep it, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Tom & Jerry", Description: "<p>Tom &amp; Jerry</p>"}); got != "" {
+		t.Errorf("an entity in the title should be compared decoded, got %q", got)
+	}
 	if got := itemBody(&gofeed.Item{Title: "Title", Description: "<p>Title and more</p>"}); got != "<p>Title and more</p>" {
 		t.Errorf("a summary that adds to the title should be kept, got %q", got)
 	}
