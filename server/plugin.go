@@ -139,6 +139,7 @@ func (p *RSSFeedPlugin) getHeartbeatInterval() (time.Duration, error) {
 type channelFeed struct {
 	subscription *Subscription
 	seen         []string
+	posted       []string
 	feed         *gofeed.Feed
 	items        []*gofeed.Item
 }
@@ -198,13 +199,21 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 			continue
 		}
 
+		// An item whose post could not be created stays out of seen, so that
+		// the next heartbeat tries it again instead of dropping it for good.
+		posted := []string{}
+
 		// if this is a new subscription only post the latest
-		// and not spam the channel
+		// and not spam the channel. The items left unposted are still marked
+		// as handled, so that they are not posted on a later heartbeat.
 		if len(seen) == 0 {
+			for _, item := range items[:len(items)-1] {
+				posted = append(posted, itemKey(item))
+			}
 			items = items[len(items)-1:]
 		}
 
-		feeds = append(feeds, channelFeed{subscription: subscription, seen: seen, feed: feed, items: items})
+		feeds = append(feeds, channelFeed{subscription: subscription, seen: seen, posted: posted, feed: feed, items: items})
 	}
 
 	pending := []pendingItem{}
@@ -216,13 +225,18 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 	sortPending(pending)
 
 	for _, entry := range pending {
-		p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item)
+		if err := p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item); err != nil {
+			continue
+		}
+		entry.feed.posted = append(entry.feed.posted, itemKey(entry.item))
 	}
 
 	for i := range feeds {
-		feeds[i].subscription.Seen = mergeSeen(feeds[i].seen, feeds[i].feed)
+		feeds[i].subscription.Seen = markPosted(feeds[i].seen, feeds[i].posted)
 		feeds[i].subscription.XML = ""
-		p.updateSubscription(feeds[i].subscription)
+		if err := p.updateSubscription(feeds[i].subscription); err != nil {
+			p.API.LogError(err.Error())
+		}
 	}
 }
 

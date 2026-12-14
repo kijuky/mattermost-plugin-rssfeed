@@ -123,6 +123,30 @@ func mergeSeen(seen []string, feed *gofeed.Feed) []string {
 	return keys
 }
 
+// markPosted adds the keys of the items whose posts were created to seen, so that only
+// those items count as handled. An item whose post failed stays out of seen and is
+// therefore tried again on the next fetch. Old keys are kept up to maxSeen beyond the
+// new ones, like mergeSeen does.
+func markPosted(seen []string, posted []string) []string {
+	keys := slices.Clone(posted)
+	known := map[string]bool{}
+	for _, key := range keys {
+		known[key] = true
+	}
+
+	limit := len(keys) + maxSeen
+	for _, key := range seen {
+		if len(keys) >= limit {
+			break
+		}
+		if !known[key] {
+			known[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // itemTime returns when the item was published, or nil when the feed does not say
 func itemTime(item *gofeed.Item) *time.Time {
 	if item.PublishedParsed != nil {
