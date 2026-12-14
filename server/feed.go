@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	html2md "github.com/JohannesKaufmann/html-to-markdown"
+	html2md "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
 	"golang.org/x/net/html"
@@ -551,7 +551,7 @@ func escapeImageURL(imageURL string) string {
 func postText(body string, max int) (text string, showsImage bool, err error) {
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
-		text, err = html2md.NewConverter("", true, nil).ConvertString(body)
+		text, err = html2md.ConvertString(body)
 		return text, firstImage(body) != "", err
 	}
 	return escapeMarkdown(truncateText(plain, max)), false, nil
