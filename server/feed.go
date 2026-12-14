@@ -658,10 +658,23 @@ func escapeMarkdown(text string) string {
 }
 
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
-// content when it has no summary
+// content when it has no summary. A summary that only repeats the title comes back empty, so
+// that the post does not show the title twice.
 func itemBody(item *gofeed.Item) string {
-	if strings.TrimSpace(item.Description) != "" {
-		return item.Description
+	body := item.Description
+	if strings.TrimSpace(body) == "" {
+		body = item.Content
 	}
-	return item.Content
+	if repeatsTitle(item.Title, body) {
+		return ""
+	}
+	return body
+}
+
+// repeatsTitle reports whether the HTML body only repeats the item's title. Feeds often put
+// the title into the summary again, and a post that shows it twice adds nothing, so the body
+// is left out when its text says no more than the title does. The comparison is on text with
+// its whitespace collapsed, because the body is HTML while the title is text.
+func repeatsTitle(title, body string) bool {
+	return strings.TrimSpace(plainText(body)) == strings.TrimSpace(title)
 }

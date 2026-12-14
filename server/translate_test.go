@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/mmcdole/gofeed"
 )
 
 func TestPrimaryLanguage(t *testing.T) {
@@ -86,5 +88,46 @@ func TestTranslateError(t *testing.T) {
 
 	if _, err := translate(context.Background(), server.URL+"/translate", "", "en", "ja", "text", "hello"); err == nil {
 		t.Error("translate succeeded, want an error on a failed response")
+	}
+}
+
+// echoServer answers every translation with the text it received, and counts the requests
+func echoServer(t *testing.T) (*httptest.Server, *int) {
+	t.Helper()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var received translateRequest
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Errorf("failed to decode the request: %s", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(translateResponse{TranslatedText: "translated: " + received.Q})
+	}))
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+func TestTranslateItem(t *testing.T) {
+	server, requests := echoServer(t)
+	p := &RSSFeedPlugin{}
+	p.setConfiguration(&configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"})
+	feed := &gofeed.Feed{}
+
+	title, body := p.translateItem(context.Background(), feed, "Title", "<p>Text</p>")
+	if title != "translated: Title" || body != "translated: <p>Text</p>" {
+		t.Errorf("got %q, %q; want both parts translated", title, body)
+	}
+	if *requests != 2 {
+		t.Errorf("the service was asked %d times, want 2", *requests)
+	}
+
+	// An item whose summary repeats its title has no body left to translate
+	title, body = p.translateItem(context.Background(), feed, "Title", "")
+	if title != "translated: Title" || body != "" {
+		t.Errorf("got %q, %q; want only the title translated", title, body)
+	}
+	if *requests != 3 {
+		t.Errorf("the service was asked %d times, want 3", *requests)
 	}
 }

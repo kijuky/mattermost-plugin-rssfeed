@@ -356,10 +356,14 @@ func (p *RSSFeedPlugin) translateItem(ctx context.Context, feed *gofeed.Feed, ti
 		title = translated
 	}
 
-	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "html", body); err != nil {
-		p.API.LogError(fmt.Sprintf("failed to translate the text of %s: %s", feed.Link, err.Error()))
-	} else {
-		body = translated
+	// An item whose summary repeats its title has no body left to translate, and
+	// sending empty text would only get an error back from the service.
+	if strings.TrimSpace(body) != "" {
+		if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "html", body); err != nil {
+			p.API.LogError(fmt.Sprintf("failed to translate the text of %s: %s", feed.Link, err.Error()))
+		} else {
+			body = translated
+		}
 	}
 
 	return title, body
