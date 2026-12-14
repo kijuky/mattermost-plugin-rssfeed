@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -225,29 +224,20 @@ func itemDateWithResponseDate(item *gofeed.Item, responseDate string) string {
 		parsed, raw = item.UpdatedParsed, item.Updated
 	}
 	if parsed == nil || !feedHasClock(raw) {
-		if responseTime, err := http.ParseTime(responseDate); err == nil {
-			parsed, raw = &responseTime, responseDate
+		responseTime, err := http.ParseTime(responseDate)
+		if err != nil {
+			return ""
 		}
+		parsed, raw = &responseTime, responseDate
 	}
 	if parsed == nil {
 		return ""
 	}
-	when := *parsed
-	offset, hasZone := feedOffset(raw)
+	when := parsed.UTC()
 	if !feedHasClock(raw) {
-		return when.Format("2006-01-02")
+		return ""
 	}
-	if !hasZone {
-		// gofeed normalizes parsed feed dates to UTC when the source has no zone.
-		offset = 0
-	}
-	when = when.In(time.FixedZone("", offset))
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	return when.Format("2006-01-02 15:04") + fmt.Sprintf(" %s%02d:%02d", sign, offset/3600, (offset%3600)/60)
+	return when.Format("2006-01-02 15:04") + " Z"
 }
 
 var feedClock = regexp.MustCompile(`\d{1,2}:\d{2}`)
@@ -261,51 +251,6 @@ func feedItemHasClock(item *gofeed.Item) bool {
 		return feedHasClock(item.Published)
 	}
 	return item.UpdatedParsed != nil && feedHasClock(item.Updated)
-}
-
-// zoneSuffix matches the UTC offset a feed date can end in: "Z" or "+0900"/"-05:30".
-var zoneSuffix = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})$`)
-
-var namedZoneSuffix = regexp.MustCompile(`\b(?:UT|UTC|GMT|JST|EST|EDT|CST|CDT|MST|MDT|PST|PDT|WET|WEST|BST|CET|CEST|EET|EEST)$`)
-
-var namedZoneOffsets = map[string]int{
-	"UT": 0, "UTC": 0, "GMT": 0,
-	"JST": 9 * 60 * 60,
-	"EST": -5 * 60 * 60, "EDT": -4 * 60 * 60,
-	"CST": -6 * 60 * 60, "CDT": -5 * 60 * 60,
-	"MST": -7 * 60 * 60, "MDT": -6 * 60 * 60,
-	"PST": -8 * 60 * 60, "PDT": -7 * 60 * 60,
-	"WET": 0, "WEST": 60 * 60, "BST": 60 * 60,
-	"CET": 60 * 60, "CEST": 2 * 60 * 60,
-	"EET": 2 * 60 * 60, "EEST": 3 * 60 * 60,
-}
-
-// feedOffset returns the UTC offset in seconds that a raw feed date gives, or false when the
-// date does not say which zone it is in
-func feedOffset(raw string) (int, bool) {
-	raw = strings.TrimSpace(raw)
-	match := zoneSuffix.FindString(raw)
-	if match == "" {
-		match = namedZoneSuffix.FindString(raw)
-		if match == "" {
-			return 0, false
-		}
-		return namedZoneOffsets[match], true
-	}
-	if match == "Z" {
-		return 0, true
-	}
-	match = strings.ReplaceAll(match, ":", "")
-	sign := 1
-	if match[0] == '-' {
-		sign = -1
-	}
-	hours, err1 := strconv.Atoi(match[1:3])
-	minutes, err2 := strconv.Atoi(match[3:5])
-	if err1 != nil || err2 != nil {
-		return 0, false
-	}
-	return sign * (hours*3600 + minutes*60), true
 }
 
 // chronological returns the items oldest first. Feeds usually list the newest item first,
