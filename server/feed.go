@@ -21,6 +21,7 @@ import (
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
@@ -366,19 +367,13 @@ const ogImageAttempts = 3
 // A var so that tests can shorten it.
 var ogImageRetryDelay = time.Second
 
-// postImage returns the URL of the image to attach to a post, or "" when the post should
-// carry none. The image is picked in this order: the thumbnail the feed defines for the item,
-// the og:image of its article page, then the first image in the item's own HTML. The item's
-// HTML comes last because feeds often put author avatars and site icons in it before the
-// article's picture. When the post text already shows an image, attaching one would only
-// repeat it, so "" comes back and the article page is not read. The client is a parameter so
-// that tests can reach a local article page, which the production client refuses (see
-// ogImageClient). An article page that cannot be read comes back as an error, so that the
-// caller can log what the page answered; the item's own image is still tried after it.
-func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) (string, error) {
-	if showsImage {
-		return "", nil
-	}
+// postImage returns the one image to show at the end of a post, or "" when no image is
+// available. It checks the feed's thumbnail first, then the article page's og:image, then the
+// first image in the item's HTML. The HTML comes last because feeds often put author avatars
+// and site icons before the article's picture. The client parameter lets tests fetch local pages;
+// the production client refuses local addresses (see ogImageClient). If the article page cannot
+// be read, the item's own image is still tried and the error is returned for logging.
+func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *http.Client) (string, error) {
 	if image := thumbnailURL(item, feedURL); image != "" {
 		return image, nil
 	}
@@ -545,17 +540,77 @@ func absoluteURL(pageURL, image string) string {
 	return base.ResolveReference(ref).String()
 }
 
-// postText turns the HTML of an item into the text of its post. Text that fits in max characters
-// keeps its formatting as Markdown, images included, and showsImage reports whether it has any.
-// Longer text is cut as plain text instead, so that the cut never leaves a broken link or emphasis
-// behind. A max of 0 or less keeps the whole text.
-func postText(body string, max int) (text string, showsImage bool, err error) {
+// postText turns the HTML of an item into text for the post. Non-text media is removed so the
+// post has only one image, shown separately at the end. Text that fits keeps its formatting as
+// Markdown; longer text is cut as plain text so the cut never leaves broken formatting. A max of
+// 0 or less keeps the whole text.
+func postText(body string, max int) (text string, err error) {
+	body = removeNonTextContent(body)
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
 		text, err = html2md.ConvertString(body)
-		return text, firstImage(body) != "", err
+		return text, err
 	}
-	return escapeMarkdown(truncateText(plain, max)), false, nil
+	return escapeMarkdown(truncateText(plain, max)), nil
+}
+
+// removeNonTextContent strips media elements from the item text before Markdown conversion.
+// This keeps images, video players, and embedded content out of the summary; postImage selects
+// one image URL for the attachment instead.
+func removeNonTextContent(body string) string {
+	context := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := html.ParseFragment(strings.NewReader(body), context)
+	if err != nil {
+		return body
+	}
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	for _, node := range nodes {
+		root.AppendChild(node)
+	}
+	var clean func(*html.Node)
+	clean = func(parent *html.Node) {
+		for node := parent.FirstChild; node != nil; {
+			next := node.NextSibling
+			if node.Type == html.ElementNode && isNonTextContent(node.Data) {
+				parent.RemoveChild(node)
+			} else {
+				clean(node)
+				if node.Type == html.ElementNode && node.Data == "a" && !hasText(node) {
+					parent.RemoveChild(node)
+				}
+			}
+			node = next
+		}
+	}
+	clean(root)
+	var result strings.Builder
+	for node := root.FirstChild; node != nil; node = node.NextSibling {
+		if err := html.Render(&result, node); err != nil {
+			return body
+		}
+	}
+	return result.String()
+}
+
+func isNonTextContent(tag string) bool {
+	switch tag {
+	case "img", "picture", "source", "video", "audio", "iframe", "object", "embed", "svg", "canvas":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasText(node *html.Node) bool {
+	if node.Type == html.TextNode && strings.TrimSpace(node.Data) != "" {
+		return true
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if hasText(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // blockElements end a line of text, so their text must not run into the text around them
