@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -140,6 +142,53 @@ func itemTime(item *gofeed.Item) *time.Time {
 		return item.PublishedParsed
 	}
 	return item.UpdatedParsed
+}
+
+// itemDate returns when the item was published as "2006-01-02 15:04" in the time zone the feed
+// writes, or "" when the feed does not say. gofeed reports every parsed time in UTC, so the zone
+// is read back from the raw date. An item that gives only a date shows just the date.
+func itemDate(item *gofeed.Item) string {
+	parsed, raw := item.PublishedParsed, item.Published
+	if parsed == nil {
+		parsed, raw = item.UpdatedParsed, item.Updated
+	}
+	if parsed == nil {
+		return ""
+	}
+	when := *parsed
+	if offset, ok := feedOffset(raw); ok {
+		when = when.In(time.FixedZone("", offset))
+	}
+	if when.Hour() == 0 && when.Minute() == 0 && when.Second() == 0 {
+		return when.Format("2006-01-02")
+	}
+	return when.Format("2006-01-02 15:04")
+}
+
+// zoneSuffix matches the UTC offset a feed date can end in: "Z" or "+0900"/"-05:30"
+var zoneSuffix = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})$`)
+
+// feedOffset returns the UTC offset in seconds that a raw feed date gives, or false when the
+// date does not say which zone it is in
+func feedOffset(raw string) (int, bool) {
+	match := zoneSuffix.FindString(strings.TrimSpace(raw))
+	if match == "" {
+		return 0, false
+	}
+	if match == "Z" {
+		return 0, true
+	}
+	match = strings.ReplaceAll(match, ":", "")
+	sign := 1
+	if match[0] == '-' {
+		sign = -1
+	}
+	hours, err1 := strconv.Atoi(match[1:3])
+	minutes, err2 := strconv.Atoi(match[3:5])
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return sign * (hours*3600 + minutes*60), true
 }
 
 // chronological returns the items oldest first. Feeds usually list the newest item first,
@@ -392,8 +441,6 @@ func absoluteURL(pageURL, image string) string {
 	return base.ResolveReference(ref).String()
 }
 
-// itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
-// content when it has no summary
 // postText turns the HTML of an item into the text of its post. Text that fits in max characters
 // keeps its formatting as Markdown, images included, and showsImage reports whether it has any.
 // Longer text is cut as plain text instead, so that the cut never leaves a broken link or emphasis
@@ -478,6 +525,8 @@ func escapeMarkdown(text string) string {
 	return b.String()
 }
 
+// itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
+// content when it has no summary
 func itemBody(item *gofeed.Item) string {
 	if strings.TrimSpace(item.Description) != "" {
 		return item.Description

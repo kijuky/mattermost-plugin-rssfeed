@@ -168,7 +168,15 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 }
 
 func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedURL string, feedItem *gofeed.Item) error {
-	text, showsImage, err := postText(itemBody(feedItem), p.getConfiguration().maxTextLength())
+	config := p.getConfiguration()
+
+	title := feedItem.Title
+	body := itemBody(feedItem)
+	if config.translateEnabled() && needsTranslation(feed.Language, config.TranslateTarget) {
+		title, body = p.translateItem(ctx, feed, title, body)
+	}
+
+	text, showsImage, err := postText(body, config.maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
@@ -192,13 +200,14 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		Props: map[string]interface{}{
 			"attachments": []*model.MessageAttachment{
 				{
-					Title:      feedItem.Title,
+					Title:      title,
 					TitleLink:  feedItem.Link,
 					Text:       text,
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
 					ImageURL:   image,
+					Footer:     itemDate(feedItem),
 				},
 			},
 		},
@@ -210,4 +219,33 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	}
 
 	return nil
+}
+
+// translateItem translates the title and the body of an item. A part that fails to translate
+// keeps its original text, so a broken translation service never blocks a post.
+func (p *RSSFeedPlugin) translateItem(ctx context.Context, feed *gofeed.Feed, title, body string) (string, string) {
+	config := p.getConfiguration()
+
+	source := primaryLanguage(feed.Language)
+	if source == "" {
+		source = "auto"
+	}
+	target := strings.TrimSpace(config.TranslateTarget)
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "text", title); err != nil {
+		p.API.LogError(fmt.Sprintf("failed to translate the title of %s: %s", feed.Link, err.Error()))
+	} else {
+		title = translated
+	}
+
+	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "html", body); err != nil {
+		p.API.LogError(fmt.Sprintf("failed to translate the text of %s: %s", feed.Link, err.Error()))
+	} else {
+		body = translated
+	}
+
+	return title, body
 }

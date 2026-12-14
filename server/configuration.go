@@ -27,10 +27,20 @@ type configuration struct {
 	Heartbeat     string
 	MaxTextLength optionalInt
 	AllowHTTP     bool
+
+	TranslateEndpoint string
+	TranslateAPIKey   string
+	TranslateTarget   string
 }
 
 // defaultMaxTextLength is used when the length has not been set in the System Console
 const defaultMaxTextLength = 100
+
+// translateEnabled reports whether posts should be translated, which needs both a target
+// language and an endpoint
+func (c *configuration) translateEnabled() bool {
+	return strings.TrimSpace(c.TranslateTarget) != "" && strings.TrimSpace(c.TranslateEndpoint) != ""
+}
 
 // maxTextLength returns how many characters of an item's text to post; 0 or less means all of it
 func (c *configuration) maxTextLength() int {
