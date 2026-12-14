@@ -272,7 +272,7 @@ func TestFetchOGImage(t *testing.T) {
 		"/missing":  {wantErr: true}, // 404 is a failure, not a page without an image
 	}
 	for path, tc := range cases {
-		// The test server listens on a loopback address, which fetchOGImage's client refuses,
+		// The test server listens on a loopback address, which the og:image client refuses,
 		// so the extraction is tested through fetchOGImageFrom with a plain client.
 		got, err := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient)
 		if got != tc.image {
@@ -383,7 +383,7 @@ func shortRetryDelay(t *testing.T) {
 	t.Cleanup(func() { ogImageRetryDelay = old })
 }
 
-func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
+func TestPostImageRefusesInternalAddresses(t *testing.T) {
 	var hits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
@@ -391,17 +391,92 @@ func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// The test server listens on a loopback address, the way an item's link could point into
+	// The item's link points at a loopback address, the way an item's link could point into
 	// the server's own network. The guarded client must refuse to connect to it.
-	got, err := fetchOGImage(context.Background(), server.URL)
+	item := &gofeed.Item{Link: server.URL}
+	got, err := postImage(context.Background(), item, "https://example.com/feed.xml", false, ogImageClient())
 	if got != "" {
-		t.Errorf("fetchOGImage = %q, want no image from an internal address", got)
+		t.Errorf("postImage = %q, want no image from an internal address", got)
 	}
 	if err == nil {
 		t.Errorf("expected an error from the refused address")
 	}
 	if hits != 0 {
 		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+func TestPostImage(t *testing.T) {
+	var articleHits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		articleHits++
+		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+	}))
+	defer server.Close()
+
+	feedURL := "https://example.com/feed.xml"
+	// The article page is reached with a plain client, because the production client refuses
+	// the loopback address the test server listens on (see TestFetchOGImage).
+	itemWithLink := func(body string) *gofeed.Item {
+		source := `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>` + server.URL + `/article</link>` + body + `</item>
+</channel></rss>`
+		return parse(t, source).Items[0]
+	}
+	descriptionWithImage := `<description><![CDATA[<p><img src="https://example.com/desc.png" width="60" height="60" align="left" />Text</p>]]></description>`
+	enclosure := `<enclosure url="https://example.com/enclosure.png" type="image/png" length="0"/>`
+
+	cases := []struct {
+		name       string
+		item       *gofeed.Item
+		showsImage bool
+		want       string
+		wantHits   int
+	}{
+		{
+			// An image in the text is the post's only image, even when the feed also names
+			// one and the article page names one too.
+			"the image in the text is the post's only image",
+			itemWithLink(descriptionWithImage + enclosure), true, "", 0,
+		},
+		{
+			"the feed's image comes before the article page",
+			itemWithLink(enclosure), false, "https://example.com/enclosure.png", 0,
+		},
+		{
+			// Long text is cut as plain text, so the image in it is attached instead.
+			"the image in the text is found when the text was cut",
+			itemWithLink(descriptionWithImage), false, "https://example.com/desc.png", 0,
+		},
+		{
+			"the article page's og:image is the last resort",
+			itemWithLink(""), false, "https://example.com/og.png", 1,
+		},
+	}
+	for _, c := range cases {
+		articleHits = 0
+		got, err := postImage(context.Background(), c.item, feedURL, c.showsImage, http.DefaultClient)
+		if err != nil {
+			t.Errorf("%s: unexpected error: %s", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		if articleHits != c.wantHits {
+			t.Errorf("%s: article page requests = %d, want %d", c.name, articleHits, c.wantHits)
+		}
+	}
+
+	// Without an image and without a link there is nothing to attach.
+	noLink := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><description>Text</description></item>
+</channel></rss>`).Items[0]
+	got, err := postImage(context.Background(), noLink, feedURL, false, http.DefaultClient)
+	if got != "" {
+		t.Errorf("expected no image without a link, got %q", got)
+	}
+	if err != nil {
+		t.Errorf("expected no error without a link, got %s", err)
 	}
 }
 
@@ -485,6 +560,27 @@ func TestPostText(t *testing.T) {
 	}
 }
 
+func TestAppendImage(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		url  string
+		want string
+	}{
+		{"no image keeps the text", "hello", "", "hello"},
+		{"image alone when the text is empty", "", "https://example.com/a.png", "![](https://example.com/a.png)"},
+		{"image below the text", "hello", "https://example.com/a.png", "hello\n\n![](https://example.com/a.png)"},
+		{"blank text counts as empty", "  ", "https://example.com/a.png", "![](https://example.com/a.png)"},
+		{"a space in the URL is encoded", "hello", "https://example.com/a b.png", "hello\n\n![](https://example.com/a%20b.png)"},
+		{"parentheses in the URL are encoded", "hello", "https://example.com/a_(b).png", "hello\n\n![](https://example.com/a_%28b%29.png)"},
+	}
+	for _, c := range cases {
+		if got := appendImage(c.text, c.url); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestMaxTextLength(t *testing.T) {
 	cases := map[string]int{
 		`{}`:                       defaultMaxTextLength,
@@ -520,7 +616,7 @@ func TestFetchFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed", false)
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,9 +628,34 @@ func TestFetchFeed(t *testing.T) {
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
-		if _, err := fetchFeed(context.Background(), server.URL+path, false); err == nil {
+		if _, err := fetchFeed(context.Background(), server.URL+path, true); err == nil {
 			t.Errorf("expected an error for %s", path)
 		}
+	}
+}
+
+func TestFetchFeedRefusesHTTP(t *testing.T) {
+	var hits int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte(rss1Feed))
+	}))
+	defer server.Close()
+
+	if _, err := fetchFeed(context.Background(), server.URL+"/feed", false); err == nil {
+		t.Error("expected an error when the feed URL is http and http is not allowed")
+	}
+	if hits != 0 {
+		t.Errorf("expected no request to the http feed, got %d", hits)
+	}
+
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Items) != 3 {
+		t.Fatalf("unexpected feed: %v", feed)
 	}
 }
 

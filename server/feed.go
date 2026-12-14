@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,11 +33,23 @@ func userAgent() string {
 	return manifest.ID + "/" + manifest.Version + " (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 }
 
-// fetchFeed downloads and parses a feed. The feed URL itself is not checked here, because
-// subscriptions registered before http was refused still have to be read. Redirects are
-// checked: when allowHTTP is false, a feed that redirects to an http URL is refused before
-// the http request is made, so that an https URL cannot lead to an unencrypted feed.
+// httpRefusedError explains that plain http feeds are refused while the System Console
+// setting AllowHTTP is off.
+func httpRefusedError() error {
+	return errors.New(`feeds over http are not accepted; use an https URL, or check "Accept feed URLs that use http" in the RSSFeed plugin settings`)
+}
+
+// fetchFeed downloads and parses a feed. Plain http is refused unless allowHTTP is set,
+// both for the feed URL itself and for every redirect target, so that an https URL cannot
+// lead to an unencrypted feed. Subscriptions that were registered over http stop being
+// read while http is refused.
 func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Feed, error) {
+	if !allowHTTP {
+		if u, err := url.Parse(feedURL); err == nil && u.Scheme == "http" {
+			return nil, httpRefusedError()
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
 		return nil, err
@@ -335,13 +348,26 @@ const ogImageAttempts = 3
 // A var so that tests can shorten it.
 var ogImageRetryDelay = time.Second
 
-// fetchOGImage returns the og:image URL of an article page, or "" when the page has none.
-// Feeds often leave the image out and the page names it in its head instead. The page is
-// fetched with ogImageClient, which refuses internal addresses, so that a feed item's link,
-// which the feed itself controls, cannot make the server fetch from a network the server
-// belongs to.
-func fetchOGImage(ctx context.Context, pageURL string) (string, error) {
-	return fetchOGImageFrom(ctx, pageURL, ogImageClient())
+// postImage returns the URL of the image to attach to a post, or "" when the post should
+// carry none: the item's own image, or the og:image of its article page when the item has
+// none. Feeds often leave the image out and the page names it in its head instead. When the
+// post text already shows an image, attaching one would only repeat it, so "" comes back and
+// the article page is not read. The client is a parameter so that tests can reach a local
+// article page, which the production client refuses (see ogImageClient). An article page that
+// cannot be read comes back as an error, so that the caller can log what the page answered.
+func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) (string, error) {
+	if showsImage {
+		return "", nil
+	}
+	if image := thumbnailURL(item, feedURL); image != "" {
+		return image, nil
+	}
+	if item.Link == "" {
+		return "", nil
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+	defer cancel()
+	return fetchOGImageFrom(fetchCtx, item.Link, client)
 }
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
@@ -488,6 +514,34 @@ func absoluteURL(pageURL, image string) string {
 		return image
 	}
 	return base.ResolveReference(ref).String()
+}
+
+// appendImage adds an image as Markdown below the text, which every client draws. Android
+// only draws an attachment's image_url when the post metadata lists the image, and the server
+// builds that list from the Markdown images in the text alone. An empty imageURL leaves the
+// text alone.
+func appendImage(text, imageURL string) string {
+	if imageURL == "" {
+		return text
+	}
+	image := "![](" + escapeImageURL(imageURL) + ")"
+	if strings.TrimSpace(text) == "" {
+		return image
+	}
+	return text + "\n\n" + image
+}
+
+// markdownURLBreakers are the characters that end or break a bare Markdown destination: a
+// space or control character ends it, and parentheses only survive when balanced, which no
+// feed can promise. They go out percent-encoded, which every HTTP server reads the same.
+var markdownURLBreakers = strings.NewReplacer(
+	" ", "%20", "\t", "%09", "\n", "%0A", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E",
+)
+
+// escapeImageURL percent-encodes the characters that would break the image URL inside
+// Markdown, so that the destination survives every client's parser
+func escapeImageURL(imageURL string) string {
+	return markdownURLBreakers.Replace(imageURL)
 }
 
 // postText turns the HTML of an item into the text of its post. Text that fits in max characters
