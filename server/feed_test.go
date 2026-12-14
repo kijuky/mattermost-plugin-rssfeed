@@ -509,6 +509,21 @@ func TestItemBody(t *testing.T) {
 	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
 		t.Errorf("expected the content, got %q", got)
 	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title"}); got != "" {
+		t.Errorf("a summary that repeats the title should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: " Title ", Description: "<p>  Title  </p>"}); got != "" {
+		t.Errorf("the markup and the spaces around a repeated title should not keep it, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: `<p><img src="https://example.com/thumb.png" width="60" height="60" align="left" />Title</p><br clear="left" />`}); got != "" {
+		t.Errorf("a summary that is a thumbnail and the title should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Content: "Title"}); got != "" {
+		t.Errorf("content that repeats the title should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "<p>Title and more</p>"}); got != "<p>Title and more</p>" {
+		t.Errorf("a summary that adds to the title should be kept, got %q", got)
+	}
 }
 
 func TestTruncateText(t *testing.T) {
