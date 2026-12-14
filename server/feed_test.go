@@ -350,6 +350,31 @@ func TestFetchOGImageDoesNotRetryOtherStatuses(t *testing.T) {
 	}
 }
 
+func TestFetchOGImageStopsRetryingWhenContextEnds(t *testing.T) {
+	// The retry delay is left at its default here on purpose: the pause must end with the
+	// context, not run to its full length.
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := fetchOGImageFrom(ctx, server.URL, http.DefaultClient); err == nil {
+		t.Error("expected the cancelled fetch to fail, got no error")
+	}
+	if elapsed := time.Since(start); elapsed >= ogImageRetryDelay {
+		t.Errorf("fetch took %s, want it to stop with the context well before the %s retry delay", elapsed, ogImageRetryDelay)
+	}
+	if hits != 1 {
+		t.Errorf("hits = %d, want 1: a cancelled fetch is not made again", hits)
+	}
+}
+
 // shortRetryDelay makes the pause between attempts short, so the retry tests do not wait on it
 func shortRetryDelay(t *testing.T) {
 	t.Helper()

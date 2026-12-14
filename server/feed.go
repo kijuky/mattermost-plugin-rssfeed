@@ -330,8 +330,9 @@ const ogImageTimeout = 10 * time.Second
 // or 5xx, because those answers usually pass after a moment
 const ogImageAttempts = 3
 
-// ogImageRetryDelay is the pause before an attempt that follows a 429 or 5xx. It counts
-// against the ogImageTimeout that bounds the whole fetch. A var so that tests can shorten it.
+// ogImageRetryDelay is the pause before an attempt that follows a 429 or 5xx. The pause ends
+// with the context as well, so it stays inside the ogImageTimeout that bounds the whole fetch.
+// A var so that tests can shorten it.
 var ogImageRetryDelay = time.Second
 
 // fetchOGImage returns the og:image URL of an article page, or "" when the page has none.
@@ -350,7 +351,11 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) 
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
 		if attempt > 1 {
-			time.Sleep(ogImageRetryDelay)
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(ogImageRetryDelay):
+			}
 		}
 		image, retry, err := fetchOGImageOnce(ctx, pageURL, client)
 		if err == nil {
