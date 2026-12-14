@@ -3,13 +3,13 @@ module github.com/wbernest/mattermost-plugin-rssfeed
 go 1.26.10
 
 require (
-	github.com/JohannesKaufmann/html-to-markdown v1.6.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/mattermost/mattermost/server/public v0.6.1
 	github.com/mmcdole/gofeed v1.3.0
 )
 
 require (
+	github.com/JohannesKaufmann/dom v0.3.1 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/PuerkitoBio/goquery v1.9.2 // indirect
 	github.com/andybalholm/cascadia v1.3.4 // indirect
