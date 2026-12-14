@@ -286,20 +286,17 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		title, body = p.translateItem(ctx, feed, title, body)
 	}
 
-	text, showsImage, err := postText(body, config.maxTextLength())
+	text, err := postText(body, config.maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
-		// Without the text the post shows no image, so the item's image goes below it.
-		showsImage = false
 	}
-	// The text shows the image when it fits; postImage picks an attachment image only when
-	// the text has none. Keep that image in the attachment's ImageURL so it stays inside the
-	// card. Current Mattermost Mobile clients translate the attachment into an image block
-	// when MmBlocksEnabled is on, and the block renderer can measure the loaded image itself.
+	// Keep the summary text-only and show one selected image at the end of the attachment.
+	// Current Mattermost Mobile clients translate ImageURL into an image block when
+	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
 	// An article page that cannot be read is logged with what the page answered.
 	client := ogImageClient()
-	image, err := postImage(ctx, feedItem, feedURL, showsImage, client)
+	image, err := postImage(ctx, feedItem, feedURL, client)
 	if err != nil {
 		p.API.LogWarn("failed to fetch the image of an article page",
 			"url", feedItem.Link,

@@ -245,12 +245,6 @@ func TestBodyImageURL(t *testing.T) {
 			"https://example.com/feed.xml",
 			"https://example.com/desc.png",
 		},
-		{
-			"Rakuten image URL keeps its query string",
-			`<rss version="2.0"><channel><title>Example</title><item><title>Item</title><link>https://books.rakuten.co.jp/rb/18928146/</link><description><![CDATA[<div><a href="https://books.rakuten.co.jp/rb/18928146/"><img src="https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128" border="0" /></a></div><p>Publisher details</p>]]></description></item></channel></rss>`,
-			"https://example.com/feed.xml",
-			"https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128",
-		},
 	}
 	for _, c := range cases {
 		if got := bodyImageURL(parse(t, c.source).Items[0], c.feedURL); got != c.want {
@@ -413,7 +407,7 @@ func TestPostImageRefusesInternalAddresses(t *testing.T) {
 	// The item's link points at a loopback address, the way an item's link could point into
 	// the server's own network. The guarded client must refuse to connect to it.
 	item := &gofeed.Item{Link: server.URL}
-	got, err := postImage(context.Background(), item, "https://example.com/feed.xml", false, ogImageClient())
+	got, err := postImage(context.Background(), item, "https://example.com/feed.xml", ogImageClient())
 	if got != "" {
 		t.Errorf("postImage = %q, want no image from an internal address", got)
 	}
@@ -450,38 +444,35 @@ func TestPostImage(t *testing.T) {
 	enclosure := `<enclosure url="https://example.com/enclosure.png" type="image/png" length="0"/>`
 
 	cases := []struct {
-		name       string
-		item       *gofeed.Item
-		showsImage bool
-		want       string
-		wantHits   int
-		wantErr    bool
+		name     string
+		item     *gofeed.Item
+		want     string
+		wantHits int
+		wantErr  bool
 	}{
 		{
-			// An image in the text is the post's only image, even when the feed also names
-			// one and the article page names one too.
-			"the image in the text is the post's only image",
-			itemWithLink("/article", descriptionWithImage+enclosure), true, "https://example.com/desc.png", 0, false,
+			"the feed image is preferred over the article and body images",
+			itemWithLink("/article", descriptionWithImage+enclosure), "https://example.com/enclosure.png", 0, false,
 		},
 		{
 			"the feed's image comes before the article page",
-			itemWithLink("/article", enclosure), false, "https://example.com/enclosure.png", 0, false,
+			itemWithLink("/article", enclosure), "https://example.com/enclosure.png", 0, false,
 		},
 		{
 			// The article page's og:image comes before the image in the item's HTML, because
 			// feeds often put author avatars and site icons in it before the article's picture.
 			"the og:image comes before the image in the item",
-			itemWithLink("/article", descriptionWithImage), false, "https://example.com/og.png", 1, false,
+			itemWithLink("/article", descriptionWithImage), "https://example.com/og.png", 1, false,
 		},
 		{
 			"the article page's og:image is used when the feed and the item name none",
-			itemWithLink("/article", ""), false, "https://example.com/og.png", 1, false,
+			itemWithLink("/article", ""), "https://example.com/og.png", 1, false,
 		},
 		{
 			// The image in the item's HTML is the last resort, used when the article page
 			// cannot be read; the error still comes back, so the caller can log it.
 			"the image in the item is the last resort",
-			itemWithLink("/missing", descriptionWithImage), false, "https://example.com/desc.png", 0, true,
+			itemWithLink("/missing", descriptionWithImage), "https://example.com/desc.png", 0, true,
 		},
 		{
 			// Without a link there is no article page to read, so the image in the item's
@@ -489,12 +480,12 @@ func TestPostImage(t *testing.T) {
 			"the image in the item is used without a link",
 			parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title>`+descriptionWithImage+`</item>
-</channel></rss>`).Items[0], false, "https://example.com/desc.png", 0, false,
+</channel></rss>`).Items[0], "https://example.com/desc.png", 0, false,
 		},
 	}
 	for _, c := range cases {
 		articleHits = 0
-		got, err := postImage(context.Background(), c.item, feedURL, c.showsImage, http.DefaultClient)
+		got, err := postImage(context.Background(), c.item, feedURL, http.DefaultClient)
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: error = %v, wantErr %t", c.name, err, c.wantErr)
 		}
@@ -510,7 +501,7 @@ func TestPostImage(t *testing.T) {
 	noLink := parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><description>Text</description></item>
 </channel></rss>`).Items[0]
-	got, err := postImage(context.Background(), noLink, feedURL, false, http.DefaultClient)
+	got, err := postImage(context.Background(), noLink, feedURL, http.DefaultClient)
 	if got != "" {
 		t.Errorf("expected no image without a link, got %q", got)
 	}
@@ -600,28 +591,29 @@ func TestTruncateText(t *testing.T) {
 
 func TestPostText(t *testing.T) {
 	cases := []struct {
-		name  string
-		body  string
-		max   int
-		want  string
-		image bool
+		name string
+		body string
+		max  int
+		want string
 	}{
-		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)", false},
-		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more", false},
-		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…", false},
-		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`, false},
-		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…", false},
-		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…", false},
-		{"fits moves the image to the attachment", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi", true},
-		{"cut drops the image", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…", false},
+		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)"},
+		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more"},
+		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…"},
+		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`},
+		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
+		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
+		{"fits removes the image but keeps text", `<p>hi<a href="https://example.com/"><img src="https://example.com/a.png" alt="a"></a> there</p>`, 100, "hi there"},
+		{"Rakuten summary keeps only its text", `<div><a href="https://books.rakuten.co.jp/rb/18928146/"><img src="https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128" border="0" /></a></div><p>出版社名：新潮社／発売日：2026年12月28日／990 円（税込）／送料無料</p>`, 100, "出版社名：新潮社／発売日：2026年12月28日／990 円（税込）／送料無料"},
+		{"cut removes the image and truncates text", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…"},
+		{"removes embedded media", `<p>before</p><iframe src="https://example.com/embed">video</iframe><p>after</p>`, 100, "before\n\nafter"},
 	}
 	for _, c := range cases {
-		got, image, err := postText(c.body, c.max)
+		got, err := postText(c.body, c.max)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		if got != c.want || image != c.image {
-			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, image, c.want, c.image)
+		if got != c.want {
+			t.Errorf("%s: got %q; want %q", c.name, got, c.want)
 		}
 	}
 }
