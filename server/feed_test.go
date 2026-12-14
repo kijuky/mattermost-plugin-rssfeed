@@ -349,7 +349,7 @@ func TestFetchFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed", false)
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,9 +361,34 @@ func TestFetchFeed(t *testing.T) {
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
-		if _, err := fetchFeed(context.Background(), server.URL+path, false); err == nil {
+		if _, err := fetchFeed(context.Background(), server.URL+path, true); err == nil {
 			t.Errorf("expected an error for %s", path)
 		}
+	}
+}
+
+func TestFetchFeedRefusesHTTP(t *testing.T) {
+	var hits int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte(rss1Feed))
+	}))
+	defer server.Close()
+
+	if _, err := fetchFeed(context.Background(), server.URL+"/feed", false); err == nil {
+		t.Error("expected an error when the feed URL is http and http is not allowed")
+	}
+	if hits != 0 {
+		t.Errorf("expected no request to the http feed, got %d", hits)
+	}
+
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Items) != 3 {
+		t.Fatalf("unexpected feed: %v", feed)
 	}
 }
 
