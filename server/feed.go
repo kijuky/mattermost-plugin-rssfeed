@@ -78,7 +78,17 @@ func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Fee
 		}
 	}
 
-	return gofeed.NewParser().Parse(resp.Body)
+	return newFeedParser().Parse(resp.Body)
+}
+
+// newFeedParser returns the parser the plugin uses for feeds. It turns off gofeed's fallback
+// that lifts the first image out of an item's HTML into item.Image, because the plugin picks
+// the image itself in order (see postImage), and a lifted image would jump ahead of the
+// article page's og:image.
+func newFeedParser() *gofeed.Parser {
+	parser := gofeed.NewParser()
+	parser.RSSTranslator = &gofeed.DefaultRSSTranslator{DisableContentImageScan: true}
+	return parser
 }
 
 // itemKey identifies an item within a feed. The GUID is optional in RSS 2.0 and does not
@@ -233,15 +243,30 @@ func chronological(items []*gofeed.Item) []*gofeed.Item {
 	return sorted
 }
 
-// thumbnailURL returns the URL of an image for the item as an absolute URL, or "" when it has
-// none. Feeds may give the image as a path on their own site, and Mattermost has no way to
-// tell where such a path lives, so resolve it against the URL the feed was fetched from.
+// thumbnailURL returns the URL of the thumbnail the feed defines for the item as an absolute
+// URL, or "" when the feed defines none. Feeds may give the image as a path on their own site,
+// and Mattermost has no way to tell where such a path lives, so resolve it against the URL the
+// feed was fetched from.
 func thumbnailURL(item *gofeed.Item, feedURL string) string {
-	image := itemImage(item)
+	image := feedImage(item)
 	if image == "" {
 		return ""
 	}
 	return absoluteURL(feedURL, image)
+}
+
+// bodyImageURL returns the URL of the first image in the item's own HTML as an absolute URL,
+// or "" when it has none. postImage tries this last, because feeds often put author avatars
+// and site icons in the HTML before the article's picture.
+func bodyImageURL(item *gofeed.Item, feedURL string) string {
+	// The parser leaves images in the item's HTML where they are (see newFeedParser), so
+	// find the first one here; Atom entries often carry the image in the content.
+	for _, body := range []string{item.Content, item.Description} {
+		if url := firstImage(body); url != "" {
+			return absoluteURL(feedURL, url)
+		}
+	}
+	return ""
 }
 
 // imageHints are fragments of extension element names that suggest the element holds an
@@ -250,10 +275,9 @@ func thumbnailURL(item *gofeed.Item, feedURL string) string {
 // item, so elements named like a thumbnail come before the other image elements.
 var imageHints = []string{"thumb", "imag", "img"}
 
-// itemImage returns the URL of an image for the item, or "" when it has none: the first
-// extension element whose name says image, then the image gofeed finds itself, then the
-// first image in the item's HTML
-func itemImage(item *gofeed.Item) string {
+// feedImage returns the URL of the image the feed defines for the item, or "" when it has
+// none: the first extension element whose name says image, then the image gofeed finds itself
+func feedImage(item *gofeed.Item) string {
 	for _, hint := range imageHints {
 		if url := extensionImage(item.Extensions, hint); url != "" {
 			return url
@@ -261,12 +285,6 @@ func itemImage(item *gofeed.Item) string {
 	}
 	if item.Image != nil {
 		return item.Image.URL
-	}
-	// gofeed does not look for images in Atom entries, which often carry them in the content
-	for _, body := range []string{item.Content, item.Description} {
-		if url := firstImage(body); url != "" {
-			return url
-		}
 	}
 	return ""
 }
@@ -349,12 +367,14 @@ const ogImageAttempts = 3
 var ogImageRetryDelay = time.Second
 
 // postImage returns the URL of the image to attach to a post, or "" when the post should
-// carry none: the item's own image, or the og:image of its article page when the item has
-// none. Feeds often leave the image out and the page names it in its head instead. When the
-// post text already shows an image, attaching one would only repeat it, so "" comes back and
-// the article page is not read. The client is a parameter so that tests can reach a local
-// article page, which the production client refuses (see ogImageClient). An article page that
-// cannot be read comes back as an error, so that the caller can log what the page answered.
+// carry none. The image is picked in this order: the thumbnail the feed defines for the item,
+// the og:image of its article page, then the first image in the item's own HTML. The item's
+// HTML comes last because feeds often put author avatars and site icons in it before the
+// article's picture. When the post text already shows an image, attaching one would only
+// repeat it, so "" comes back and the article page is not read. The client is a parameter so
+// that tests can reach a local article page, which the production client refuses (see
+// ogImageClient). An article page that cannot be read comes back as an error, so that the
+// caller can log what the page answered; the item's own image is still tried after it.
 func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) (string, error) {
 	if showsImage {
 		return "", nil
@@ -362,12 +382,21 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImag
 	if image := thumbnailURL(item, feedURL); image != "" {
 		return image, nil
 	}
-	if item.Link == "" {
-		return "", nil
+	var fetchErr error
+	if item.Link != "" {
+		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+		defer cancel()
+		image, err := fetchOGImageFrom(fetchCtx, item.Link, client)
+		if err != nil {
+			fetchErr = err
+		} else if image != "" {
+			return image, nil
+		}
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-	defer cancel()
-	return fetchOGImageFrom(fetchCtx, item.Link, client)
+	if image := bodyImageURL(item, feedURL); image != "" {
+		return image, fetchErr
+	}
+	return "", fetchErr
 }
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its

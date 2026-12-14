@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
-	"github.com/mmcdole/gofeed"
 )
 
 // Subscription Object
@@ -25,7 +23,7 @@ func (s *Subscription) seenKeys() ([]string, error) {
 		return s.Seen, nil
 	}
 
-	feed, err := gofeed.NewParser().ParseString(s.XML)
+	feed, err := newFeedParser().ParseString(s.XML)
 	if err != nil {
 		return nil, err
 	}
