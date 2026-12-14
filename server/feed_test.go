@@ -25,7 +25,7 @@ const rss1Feed = `<?xml version="1.0" encoding="UTF-8"?>
 
 func parse(t *testing.T, source string) *gofeed.Feed {
 	t.Helper()
-	feed, err := gofeed.NewParser().ParseString(source)
+	feed, err := newFeedParser().ParseString(source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,16 +179,10 @@ func TestThumbnailURL(t *testing.T) {
 <channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
 <item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
 </rdf:RDF>`,
-		// the image element is found by its name, not by the site or the prefix the feed gives
-		// its namespace
 		"image element under another prefix": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://www.hatena.ne.jp/info/xmlns#">
 <channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
 <item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:imageurl>https://example.com/thumb.png</other:imageurl></item>
 </rdf:RDF>`,
-		"atom content": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>tag_a tag_b</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
-<a href="https://example.com/1"><img src="https://example.com/thumb.png" /></a><p>tag_a tag_b</p></div></content></entry>
-</feed>`,
 		"enclosure": `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><link>https://example.com/1</link><enclosure url="https://example.com/thumb.png" type="image/png" length="0"/></item>
 </channel></rss>`,
@@ -204,35 +198,6 @@ func TestThumbnailURL(t *testing.T) {
 		t.Errorf("expected no thumbnail, got %q", got)
 	}
 
-	// a feed may give the image as a path on its own site; Mattermost cannot tell where such
-	// a path lives, so it must come out absolute against the feed URL
-	relative := map[string]struct {
-		source  string
-		feedURL string
-		want    string
-	}{
-		"path in the content": {
-			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
-</feed>`,
-			feedURL: "https://example.com/blog/atom.xml",
-			want:    "https://example.com/blog/images/2026/11/calendar.jpg",
-		},
-		"path relative to the feed": {
-			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
-</feed>`,
-			feedURL: "https://example.com/blog/atom.xml",
-			want:    "https://example.com/blog/images/thumb.png",
-		},
-	}
-
-	for name, testCase := range relative {
-		if got := thumbnailURL(parse(t, testCase.source).Items[0], testCase.feedURL); got != testCase.want {
-			t.Errorf("%s: unexpected thumbnail %q, want %q", name, got, testCase.want)
-		}
-	}
-
 	// an extension element that does not name an image holds something else, even when its
 	// text looks like an image URL
 	noImage := `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://example.com/ext#">
@@ -241,6 +206,54 @@ func TestThumbnailURL(t *testing.T) {
 </rdf:RDF>`
 	if got := thumbnailURL(parse(t, noImage).Items[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
+	}
+}
+
+func TestBodyImageURL(t *testing.T) {
+	// The image may live in the content or in the description, and may be a path on the
+	// feed's own site; Mattermost cannot tell where such a path lives, so it must come out
+	// absolute against the feed URL
+	cases := []struct {
+		name    string
+		source  string
+		feedURL string
+		want    string
+	}{
+		{
+			"path in the content",
+			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
+</feed>`,
+			"https://example.com/blog/atom.xml",
+			"https://example.com/blog/images/2026/11/calendar.jpg",
+		},
+		{
+			"path relative to the feed",
+			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
+</feed>`,
+			"https://example.com/blog/atom.xml",
+			"https://example.com/blog/images/thumb.png",
+		},
+		{
+			// gofeed does not look for images in Atom entries, which often carry them in
+			// the content, so the description is checked as well
+			"absolute image in the description",
+			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary><![CDATA[<img src="https://example.com/desc.png" />]]></summary></entry>
+</feed>`,
+			"https://example.com/feed.xml",
+			"https://example.com/desc.png",
+		},
+	}
+	for _, c := range cases {
+		if got := bodyImageURL(parse(t, c.source).Items[0], c.feedURL); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	if got := bodyImageURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
+		t.Errorf("expected no image, got %q", got)
 	}
 }
 
@@ -409,6 +422,10 @@ func TestPostImageRefusesInternalAddresses(t *testing.T) {
 func TestPostImage(t *testing.T) {
 	var articleHits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/article" {
+			http.NotFound(w, r)
+			return
+		}
 		articleHits++
 		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
 	}))
@@ -417,9 +434,9 @@ func TestPostImage(t *testing.T) {
 	feedURL := "https://example.com/feed.xml"
 	// The article page is reached with a plain client, because the production client refuses
 	// the loopback address the test server listens on (see TestFetchOGImage).
-	itemWithLink := func(body string) *gofeed.Item {
+	itemWithLink := func(path, body string) *gofeed.Item {
 		source := `<rss version="2.0"><channel><title>Example</title>
-<item><title>Item</title><link>` + server.URL + `/article</link>` + body + `</item>
+<item><title>Item</title><link>` + server.URL + path + `</link>` + body + `</item>
 </channel></rss>`
 		return parse(t, source).Items[0]
 	}
@@ -432,32 +449,48 @@ func TestPostImage(t *testing.T) {
 		showsImage bool
 		want       string
 		wantHits   int
+		wantErr    bool
 	}{
 		{
 			// An image in the text is the post's only image, even when the feed also names
 			// one and the article page names one too.
 			"the image in the text is the post's only image",
-			itemWithLink(descriptionWithImage + enclosure), true, "", 0,
+			itemWithLink("/article", descriptionWithImage+enclosure), true, "", 0, false,
 		},
 		{
 			"the feed's image comes before the article page",
-			itemWithLink(enclosure), false, "https://example.com/enclosure.png", 0,
+			itemWithLink("/article", enclosure), false, "https://example.com/enclosure.png", 0, false,
 		},
 		{
-			// Long text is cut as plain text, so the image in it is attached instead.
-			"the image in the text is found when the text was cut",
-			itemWithLink(descriptionWithImage), false, "https://example.com/desc.png", 0,
+			// The article page's og:image comes before the image in the item's HTML, because
+			// feeds often put author avatars and site icons in it before the article's picture.
+			"the og:image comes before the image in the item",
+			itemWithLink("/article", descriptionWithImage), false, "https://example.com/og.png", 1, false,
 		},
 		{
-			"the article page's og:image is the last resort",
-			itemWithLink(""), false, "https://example.com/og.png", 1,
+			"the article page's og:image is used when the feed and the item name none",
+			itemWithLink("/article", ""), false, "https://example.com/og.png", 1, false,
+		},
+		{
+			// The image in the item's HTML is the last resort, used when the article page
+			// cannot be read; the error still comes back, so the caller can log it.
+			"the image in the item is the last resort",
+			itemWithLink("/missing", descriptionWithImage), false, "https://example.com/desc.png", 0, true,
+		},
+		{
+			// Without a link there is no article page to read, so the image in the item's
+			// HTML is the only one left to pick.
+			"the image in the item is used without a link",
+			parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title>`+descriptionWithImage+`</item>
+</channel></rss>`).Items[0], false, "https://example.com/desc.png", 0, false,
 		},
 	}
 	for _, c := range cases {
 		articleHits = 0
 		got, err := postImage(context.Background(), c.item, feedURL, c.showsImage, http.DefaultClient)
-		if err != nil {
-			t.Errorf("%s: unexpected error: %s", c.name, err)
+		if (err != nil) != c.wantErr {
+			t.Errorf("%s: error = %v, wantErr %t", c.name, err, c.wantErr)
 		}
 		if got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)

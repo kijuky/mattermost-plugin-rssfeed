@@ -297,7 +297,8 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// never carries two. The image goes into the text as Markdown rather than the
 	// attachment's image_url, because Android only draws an attachment image the post
 	// metadata lists, and the server lists none for attachment images. An article page that
-	// cannot be read is logged with what it answered, and the post goes out without the image.
+	// cannot be read is logged with what it answered, and the image in the item's own HTML
+	// goes below the text when there is one.
 	image, err := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient())
 	if err != nil {
 		p.API.LogWarn("failed to fetch the image of an article page",
