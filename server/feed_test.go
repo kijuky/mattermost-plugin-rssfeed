@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -91,6 +94,45 @@ func TestChronological(t *testing.T) {
 	}
 }
 
+func TestItemDate(t *testing.T) {
+	jst := time.FixedZone("JST", 9*60*60)
+	published := time.Date(2026, 12, 13, 9, 5, 0, 0, jst)
+	updated := time.Date(2026, 12, 14, 10, 0, 0, 0, jst)
+	dateOnly := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		item *gofeed.Item
+		want string
+	}{
+		{"published wins over updated", &gofeed.Item{
+			PublishedParsed: &published,
+			UpdatedParsed:   &updated,
+		}, "2026-12-13 09:05"},
+		{"updated when not published", &gofeed.Item{
+			UpdatedParsed: &published,
+		}, "2026-12-13 09:05"},
+		{"date only", &gofeed.Item{
+			PublishedParsed: &dateOnly,
+		}, "2026-12-13"},
+		{"no date", &gofeed.Item{}, ""},
+	}
+	for _, c := range cases {
+		if got := itemDate(c.item); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestItemDateFromFeed(t *testing.T) {
+	source := `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><pubDate>Sun, 13 Dec 2026 09:05:00 +0900</pubDate></item>
+</channel></rss>`
+
+	if got := itemDate(parse(t, source).Items[0]); got != "2026-12-13 09:05" {
+		t.Errorf("unexpected date %q", got)
+	}
+}
+
 func TestSeenKeysFromSavedXML(t *testing.T) {
 	seen, err := (&Subscription{XML: rss1Feed}).seenKeys()
 	if err != nil {
@@ -101,8 +143,241 @@ func TestSeenKeysFromSavedXML(t *testing.T) {
 	}
 }
 
-func TestFetchFeed(t *testing.T) {
+func TestThumbnailURL(t *testing.T) {
+	feeds := map[string]string{
+		"media:thumbnail": `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><media:thumbnail url="https://example.com/thumb.png"/></item>
+</channel></rss>`,
+		"media:group": `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>Example</title>
+<entry><id>1</id><title>Item</title><media:group><media:thumbnail url="https://example.com/thumb.png" width="480" height="360"/></media:group></entry>
+</feed>`,
+		"hatena:imageurl": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:hatena="http://www.hatena.ne.jp/info/xmlns#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><hatena:imageurl>https://example.com/thumb.png</hatena:imageurl></item>
+</rdf:RDF>`,
+		// the image element is found by its name, not by the site or the prefix the feed gives
+		// its namespace
+		"image element under another prefix": `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://www.hatena.ne.jp/info/xmlns#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:imageurl>https://example.com/thumb.png</other:imageurl></item>
+</rdf:RDF>`,
+		"atom content": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>tag_a tag_b</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+<a href="https://example.com/1"><img src="https://example.com/thumb.png" /></a><p>tag_a tag_b</p></div></content></entry>
+</feed>`,
+		"enclosure": `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>https://example.com/1</link><enclosure url="https://example.com/thumb.png" type="image/png" length="0"/></item>
+</channel></rss>`,
+	}
+
+	for name, source := range feeds {
+		if got := thumbnailURL(parse(t, source).Items[0], "https://example.com/feed.xml"); got != "https://example.com/thumb.png" {
+			t.Errorf("%s: unexpected thumbnail %q", name, got)
+		}
+	}
+
+	if got := thumbnailURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
+		t.Errorf("expected no thumbnail, got %q", got)
+	}
+
+	// a feed may give the image as a path on its own site; Mattermost cannot tell where such
+	// a path lives, so it must come out absolute against the feed URL
+	relative := map[string]struct {
+		source  string
+		feedURL string
+		want    string
+	}{
+		"path in the content": {
+			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
+</feed>`,
+			feedURL: "https://example.com/blog/atom.xml",
+			want:    "https://example.com/blog/images/2026/11/calendar.jpg",
+		},
+		"path relative to the feed": {
+			source: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
+<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
+</feed>`,
+			feedURL: "https://example.com/blog/atom.xml",
+			want:    "https://example.com/blog/images/thumb.png",
+		},
+	}
+
+	for name, testCase := range relative {
+		if got := thumbnailURL(parse(t, testCase.source).Items[0], testCase.feedURL); got != testCase.want {
+			t.Errorf("%s: unexpected thumbnail %q, want %q", name, got, testCase.want)
+		}
+	}
+
+	// an extension element that does not name an image holds something else, even when its
+	// text looks like an image URL
+	noImage := `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:other="http://example.com/ext#">
+<channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
+<item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:link>https://example.com/thumb.png</other:link></item>
+</rdf:RDF>`
+	if got := thumbnailURL(parse(t, noImage).Items[0], "https://example.com/feed.xml"); got != "" {
+		t.Errorf("expected no thumbnail, got %q", got)
+	}
+}
+
+func TestFetchOGImage(t *testing.T) {
+	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
+		switch r.URL.Path {
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:title" content="Item">` +
+				`<meta property="og:image" content="https://example.com/og.png"></head><body>text</body></html>`))
+		case "/relative":
+			w.Write([]byte(`<html><head><meta name="og:image" content="/img/og.png"></head></html>`))
+		case "/plain":
+			w.Write([]byte(`<html><head><title>Item</title></head><body>text</body></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cases := map[string]string{
+		"/article":  "https://example.com/og.png",
+		"/relative": server.URL + "/img/og.png",
+		"/plain":    "",
+		"/missing":  "",
+	}
+	for path, want := range cases {
+		// The test server listens on a loopback address, which fetchOGImage's client refuses,
+		// so the extraction is tested through fetchOGImageFrom with a plain client.
+		if got := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient); got != want {
+			t.Errorf("%s: got %q, want %q", path, got, want)
+		}
+	}
+	if gotUserAgent != userAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
+	}
+}
+
+func TestFetchOGImageRefusesInternalAddresses(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+	}))
+	defer server.Close()
+
+	// The test server listens on a loopback address, the way an item's link could point into
+	// the server's own network. The guarded client must refuse to connect to it.
+	if got := fetchOGImage(context.Background(), server.URL); got != "" {
+		t.Errorf("fetchOGImage = %q, want no image from an internal address", got)
+	}
+	if hits != 0 {
+		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+func TestIsPublicAddress(t *testing.T) {
+	public := []string{"8.8.8.8", "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}
+	internal := []string{
+		"127.0.0.1", "::1", "::ffff:127.0.0.1", // loopback
+		"10.0.0.5", "172.16.0.1", "192.168.1.1", "fc00::1", // private
+		"169.254.169.254", "fe80::1", // link-local, e.g. cloud metadata
+		"0.0.0.0", "::", // unspecified
+		"224.0.0.1", "ff02::1", "255.255.255.255", // multicast and broadcast
+		"100.64.0.1", "::ffff:100.64.0.1", // carrier-grade NAT
+	}
+	for _, s := range public {
+		if !isPublicAddress(net.ParseIP(s)) {
+			t.Errorf("%s: expected a public address", s)
+		}
+	}
+	for _, s := range internal {
+		if isPublicAddress(net.ParseIP(s)) {
+			t.Errorf("%s: expected an internal address", s)
+		}
+	}
+}
+
+func TestItemBody(t *testing.T) {
+	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}); got != "Summary" {
+		t.Errorf("expected the summary, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
+		t.Errorf("expected the content, got %q", got)
+	}
+}
+
+func TestTruncateText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		max  int
+		want string
+	}{
+		{"short", "abc def", 100, "abc def"},
+		{"exact", "abcdef", 6, "abcdef"},
+		{"cut at space", "abc def ghi", 10, "abc def…"},
+		{"space right after the limit", "abc def ghi", 7, "abc def…"},
+		{"no space near the end", "abcdefghij", 5, "abcde…"},
+		{"multibyte", "あいうえおかきくけこ", 5, "あいうえお…"},
+	}
+	for _, c := range cases {
+		if got := truncateText(c.text, c.max); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPostText(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		max   int
+		want  string
+		image bool
+	}{
+		{"fits keeps the link", `<p>see <a href="https://example.com/">the page</a></p>`, 100, "see [the page](https://example.com/)", false},
+		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more", false},
+		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…", false},
+		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`, false},
+		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…", false},
+		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…", false},
+		{"fits shows the image", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi![a](https://example.com/a.png)", true},
+		{"cut drops the image", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…", false},
+	}
+	for _, c := range cases {
+		got, image, err := postText(c.body, c.max)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want || image != c.image {
+			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, image, c.want, c.image)
+		}
+	}
+}
+
+func TestMaxTextLength(t *testing.T) {
+	cases := map[string]int{
+		`{}`:                       defaultMaxTextLength,
+		`{"MaxTextLength": null}`:  defaultMaxTextLength,
+		`{"MaxTextLength": ""}`:    defaultMaxTextLength,
+		`{"MaxTextLength": 50}`:    50,
+		`{"MaxTextLength": "200"}`: 200,
+		`{"MaxTextLength": 0}`:     0,
+	}
+	for source, want := range cases {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if got := c.maxTextLength(); got != want {
+			t.Errorf("%s: got %d, want %d", source, got, want)
+		}
+	}
+}
+
+func TestFetchFeed(t *testing.T) {
+	var gotUserAgent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUserAgent = r.Header.Get("User-Agent")
 		switch r.URL.Path {
 		case "/feed":
 			w.Write([]byte(rss1Feed))
@@ -114,17 +389,54 @@ func TestFetchFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed")
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(feed.Items) != 3 {
 		t.Fatalf("unexpected feed: %v", feed)
 	}
+	if gotUserAgent != userAgent() {
+		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
+	}
 
 	for _, path := range []string{"/html", "/missing"} {
-		if _, err := fetchFeed(context.Background(), server.URL+path); err == nil {
+		if _, err := fetchFeed(context.Background(), server.URL+path, false); err == nil {
 			t.Errorf("expected an error for %s", path)
 		}
+	}
+}
+
+func TestFetchFeedRedirectsToHTTP(t *testing.T) {
+	var feedHits int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, server.URL+"/feed", http.StatusFound)
+		case "/feed":
+			feedHits++
+			w.Write([]byte(rss1Feed))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	// The redirect target is the plain http test server, so an https URL cannot show it;
+	// what matters is that the client refuses to follow a redirect to http.
+	if _, err := fetchFeed(context.Background(), server.URL+"/redirect", false); err == nil {
+		t.Error("expected an error when a feed redirects to http and http is not allowed")
+	}
+	if feedHits != 0 {
+		t.Errorf("expected no request to the http target, got %d", feedHits)
+	}
+
+	feed, err := fetchFeed(context.Background(), server.URL+"/redirect", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Items) != 3 {
+		t.Fatalf("unexpected feed: %v", feed)
 	}
 }

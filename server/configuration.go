@@ -1,8 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
 )
 
 // configuration captures the plugin's external configuration as exposed in the Mattermost server
@@ -17,15 +24,63 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	Heartbeat         string
-	ShowDescription   bool
-	ShowSummary       bool
-	ShowContent       bool
-	ShowRSSLink       bool
-	ShowAtomLink      bool
-	ShowRSSItemTitle  bool
-	ShowAtomItemTitle bool
-	FormatTitle       bool
+	Heartbeat     string
+	MaxTextLength optionalInt
+	AllowHTTP     bool
+
+	TranslateEndpoint string
+	TranslateAPIKey   string
+	TranslateTarget   string
+}
+
+// defaultMaxTextLength is used when the length has not been set in the System Console
+const defaultMaxTextLength = 100
+
+// translateEnabled reports whether posts should be translated, which needs both a target
+// language and an endpoint
+func (c *configuration) translateEnabled() bool {
+	return strings.TrimSpace(c.TranslateTarget) != "" && strings.TrimSpace(c.TranslateEndpoint) != ""
+}
+
+// maxTextLength returns how many characters of an item's text to post; 0 or less means all of it
+func (c *configuration) maxTextLength() int {
+	if !c.MaxTextLength.set {
+		return defaultMaxTextLength
+	}
+	return c.MaxTextLength.value
+}
+
+// optionalInt is a number setting that also remembers whether it has been set. The System Console
+// may save a number setting either as a JSON number or as a string.
+type optionalInt struct {
+	value int
+	set   bool
+}
+
+func (o *optionalInt) UnmarshalJSON(data []byte) error {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	switch v := raw.(type) {
+	case nil:
+		*o = optionalInt{}
+	case float64:
+		*o = optionalInt{value: int(v), set: true}
+	case string:
+		if strings.TrimSpace(v) == "" {
+			*o = optionalInt{}
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return fmt.Errorf("not a number: %q", v)
+		}
+		*o = optionalInt{value: n, set: true}
+	default:
+		return fmt.Errorf("not a number: %s", data)
+	}
+	return nil
 }
 
 // Clone shallow copies the configuration. Your implementation may require a deep copy if
@@ -87,5 +142,40 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 	p.setConfiguration(configuration)
 
+	// Wake the heartbeat loop so that a new heartbeat time takes effect at
+	// once. The channel is nil until OnActivate, and a send to a nil
+	// channel falls through to the default.
+	select {
+	case p.configChanged <- struct{}{}:
+	default:
+	}
+
 	return nil
+}
+
+// ConfigurationWillBeSaved rejects the save of a configuration whose
+// Heartbeat value the plugin cannot use, so that the System Console shows
+// the error next to the save button instead of the plugin silently falling
+// back to the default interval. The heartbeat loop keeps its fallback for
+// changes that do not pass through this hook, such as edits of the server
+// configuration file.
+func (p *RSSFeedPlugin) ConfigurationWillBeSaved(newCfg *model.Config) (*model.Config, error) {
+	if newCfg == nil || newCfg.PluginSettings.Plugins == nil {
+		return nil, nil
+	}
+
+	data, ok := newCfg.PluginSettings.Plugins[manifest.ID]
+	if !ok {
+		return nil, nil
+	}
+
+	heartbeat, _ := data["Heartbeat"].(string)
+	if _, err := heartbeatDuration(heartbeat, time.Now()); err != nil {
+		appErr := model.NewAppError("rssfeed.ConfigurationWillBeSaved", "app.save_config.plugin_hook_error", nil, "", http.StatusBadRequest)
+		appErr.SkipTranslation = true
+		appErr.Message = err.Error()
+		return nil, appErr
+	}
+
+	return nil, nil
 }

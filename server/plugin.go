@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	html2md "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mmcdole/gofeed"
+	"github.com/robfig/cron/v3"
 )
 
 // RSSFeedPlugin Object
@@ -27,23 +28,44 @@ type RSSFeedPlugin struct {
 
 	botUserID            string
 	processHeartBeatFlag bool
+
+	// configChanged is signalled when the configuration changes, so that
+	// the heartbeat loop can wake up and read the new heartbeat time
+	// instead of waiting for the interval it is sleeping on.
+	configChanged chan struct{}
 }
 
 func (p *RSSFeedPlugin) setupHeartBeat() {
-	heartbeatTime, err := p.getHeartbeatTime()
-	if err != nil {
-		p.API.LogError(err.Error())
-	}
-
+	// The heartbeat interval is read on every pass of the loop, so that a
+	// change in the System Console takes effect without restarting the
+	// plugin, like the other settings do. A change made while feeds are
+	// being fetched is applied once the current fetch has completed, and
+	// when several changes were made while fetching, only the latest one
+	// is read.
+	var heartbeatTime time.Duration
 	for p.processHeartBeatFlag {
 		//p.API.LogDebug("Heartbeat")
 
-		err := p.processHeartBeat()
+		newHeartbeatTime, err := p.getHeartbeatInterval()
 		if err != nil {
 			p.API.LogError(err.Error())
-
 		}
-		time.Sleep(time.Duration(heartbeatTime) * time.Minute)
+		heartbeatTime = newHeartbeatTime
+
+		err = p.processHeartBeat()
+		if err != nil {
+			p.API.LogError(err.Error())
+		}
+
+		// Sleep until the next check is due, but wake up as soon as the
+		// configuration changes, so that a shorter interval takes effect
+		// at once instead of at the next pass.
+		timer := time.NewTimer(heartbeatTime)
+		select {
+		case <-p.configChanged:
+		case <-timer.C:
+		}
+		timer.Stop()
 	}
 }
 
@@ -63,18 +85,46 @@ func (p *RSSFeedPlugin) processHeartBeat() error {
 	return nil
 }
 
-func (p *RSSFeedPlugin) getHeartbeatTime() (int, error) {
-	config := p.getConfiguration()
-	heartbeatTime := 5
-	var err error
-	if len(config.Heartbeat) > 0 {
-		heartbeatTime, err = strconv.Atoi(config.Heartbeat)
-		if err != nil {
-			return 5, err
-		}
+// defaultHeartbeat is the interval used when the setting is empty or
+// cannot be interpreted.
+const defaultHeartbeat = 5 * time.Minute
+
+// heartbeatDuration interprets the Heartbeat setting and returns how long
+// the heartbeat loop should wait until the next feed check. A positive
+// integer means that many minutes, which keeps the setting compatible with
+// its original meaning. Any other value is parsed as a cron expression
+// (five fields, or a descriptor such as "@hourly" or "@every 10m"), and
+// the wait is the time until its next run. An unparsable value falls back
+// to the default interval.
+func heartbeatDuration(value string, now time.Time) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return defaultHeartbeat, nil
 	}
 
-	return heartbeatTime, nil
+	if minutes, err := strconv.Atoi(value); err == nil {
+		if minutes <= 0 {
+			return defaultHeartbeat, fmt.Errorf("heartbeat must be a positive number of minutes or a cron expression, but the configuration says %q", value)
+		}
+		return time.Duration(minutes) * time.Minute, nil
+	}
+
+	schedule, err := cron.ParseStandard(value)
+	if err != nil {
+		return defaultHeartbeat, fmt.Errorf("heartbeat must be a positive number of minutes or a cron expression, but the configuration says %q", value)
+	}
+
+	next := schedule.Next(now)
+	if wait := next.Sub(now); wait > 0 {
+		return wait, nil
+	}
+	return defaultHeartbeat, fmt.Errorf("heartbeat cron expression %q has no future run time", value)
+}
+
+// getHeartbeatInterval returns how long the heartbeat loop should wait
+// until the next feed check, according to the current configuration.
+func (p *RSSFeedPlugin) getHeartbeatInterval() (time.Duration, error) {
+	return heartbeatDuration(p.getConfiguration().Heartbeat, time.Now())
 }
 
 func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
@@ -85,7 +135,7 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	newFeed, err := fetchFeed(ctx, subscription.URL)
+	newFeed, err := fetchFeed(ctx, subscription.URL, p.getConfiguration().AllowHTTP)
 	if err != nil {
 		return fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
@@ -107,7 +157,7 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	}
 
 	for _, item := range items {
-		p.createBotPost(subscription.ChannelID, newFeed, item)
+		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
 	}
 
 	subscription.Seen = mergeSeen(seen, newFeed)
@@ -117,18 +167,32 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 	return nil
 }
 
-func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedItem *gofeed.Item) error {
-	description, err := html2md.ConvertString(feedItem.Description)
-	if err != nil {
-		p.API.LogError(err.Error())
-		description = ""
+func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedURL string, feedItem *gofeed.Item) error {
+	config := p.getConfiguration()
+
+	title := feedItem.Title
+	body := itemBody(feedItem)
+	if config.translateEnabled() && needsTranslation(feed.Language, config.TranslateTarget) {
+		title, body = p.translateItem(ctx, feed, title, body)
 	}
 
-	content, err := html2md.ConvertString(feedItem.Content)
+	text, showsImage, err := postText(body, config.maxTextLength())
 	if err != nil {
 		p.API.LogError(err.Error())
-		content = ""
+		text = ""
 	}
+	// the text already shows the image, so a second one below it would only repeat it
+	image := ""
+	if !showsImage {
+		image = thumbnailURL(feedItem, feedURL)
+	}
+	// the feed may leave the image to the article page, which names it in its head
+	if image == "" && feedItem.Link != "" {
+		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+		defer cancel()
+		image = fetchOGImage(fetchCtx, feedItem.Link)
+	}
+
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
@@ -136,12 +200,14 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 		Props: map[string]interface{}{
 			"attachments": []*model.MessageAttachment{
 				{
-					Title:      feedItem.Title,
+					Title:      title,
 					TitleLink:  feedItem.Link,
-					Text:       description + "\n" + content,
+					Text:       text,
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
+					ImageURL:   image,
+					Footer:     itemDate(feedItem),
 				},
 			},
 		},
@@ -153,4 +219,33 @@ func (p *RSSFeedPlugin) createBotPost(channelID string, feed *gofeed.Feed, feedI
 	}
 
 	return nil
+}
+
+// translateItem translates the title and the body of an item. A part that fails to translate
+// keeps its original text, so a broken translation service never blocks a post.
+func (p *RSSFeedPlugin) translateItem(ctx context.Context, feed *gofeed.Feed, title, body string) (string, string) {
+	config := p.getConfiguration()
+
+	source := primaryLanguage(feed.Language)
+	if source == "" {
+		source = "auto"
+	}
+	target := strings.TrimSpace(config.TranslateTarget)
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "text", title); err != nil {
+		p.API.LogError(fmt.Sprintf("failed to translate the title of %s: %s", feed.Link, err.Error()))
+	} else {
+		title = translated
+	}
+
+	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "html", body); err != nil {
+		p.API.LogError(fmt.Sprintf("failed to translate the text of %s: %s", feed.Link, err.Error()))
+	} else {
+		body = translated
+	}
+
+	return title, body
 }

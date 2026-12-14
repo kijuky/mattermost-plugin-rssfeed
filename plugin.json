@@ -17,62 +17,41 @@
         "settings": [
             {
                 "key": "Heartbeat",
-                "display_name": "Time window between RSS feed checks (minutes).",
+                "display_name": "Time between RSS feed checks",
                 "type": "text",
-                "help_text": "This is used to set a timer for the system to know when to go check to see if there is any new data in the subscribed rss feeds.  Defaults to 5 minutes."
-            },            
-            {
-                "key": "FormatTitle",
-                "display_name": "Print post title in bold",
-                "type": "bool",
-                "help_text": "(Optional) If enabled, the title of posts will be formatted in bold."
-            },            
-            {
-                "key": "ShowDescription",
-                "display_name": "Show Description in RSS post",
-                "type": "bool",
-                "help_text": "(Optional) Use this field to hide the description in rss post (Useful if link already returns a valid link back to post)."
+                "help_text": "How often the system checks the subscribed RSS feeds for new data. Enter a positive whole number for an interval in minutes (for example, 5), or a cron expression with five fields for a schedule (for example, 0 */6 * * * for every six hours, or descriptors like @hourly and @every 10m). Defaults to 5 minutes."
             },
             {
-                "key": "ShowSummary",
-                "display_name": "Show Summary in Atom post",
-                "type": "bool",
-                "help_text": "(Optional) Use this field to hide the summary in Atom post (Useful if link already returns a valid link back to post)."
+                "key": "MaxTextLength",
+                "display_name": "Maximum length of the post text (characters)",
+                "type": "number",
+                "default": 100,
+                "help_text": "Longer summaries and contents are cut at about this many characters. Set 0 to post the whole text. Defaults to 100."
             },
             {
-                "key": "ShowContent",
-                "display_name": "Show Content in Atom post",
+                "key": "AllowHTTP",
+                "display_name": "Accept feed URLs that use http",
                 "type": "bool",
-                "help_text": "(Optional) Specify, whether the content of an Atom feed should be posted.",
-                "default": true
+                "default": false,
+                "help_text": "http feeds are read without encryption, so /feed subscribe refuses http:// URLs by default. Check this box to accept http feed registrations. Defaults to off."
             },
             {
-                "key": "ShowRSSLink",
-                "display_name": "Show Link in RSS post",
-                "type": "bool",
-                "help_text": "(Optional) Specify, whether the link of an RSS feed should be posted.",
-                "default": true
+                "key": "TranslateTarget",
+                "display_name": "Target language for translated posts",
+                "type": "text",
+                "help_text": "When a feed is written in another language, its title and text are translated into this language (for example ja) before posting. Leave empty to post the original text. Requires a translation endpoint below."
             },
             {
-                "key": "ShowAtomLink",
-                "display_name": "Show Link in Atom post",
-                "type": "bool",
-                "help_text": "(Optional) Specify, whether the Link of an Atom feed should be posted.",
-                "default": true
+                "key": "TranslateEndpoint",
+                "display_name": "Translation endpoint",
+                "type": "text",
+                "help_text": "The address of a LibreTranslate compatible /translate endpoint, for example http://libretranslate:5000/translate. Leave empty to post the original text."
             },
             {
-                "key": "ShowRSSItemTitle",
-                "display_name": "Show Title in RSS post",
-                "type": "bool",
-                "help_text": "(Optional) Specify, whether the title of an RSS feed should be posted.",
-                "default": true
-            },
-            {
-                "key": "ShowAtomItemTitle",
-                "display_name": "Show Title in Atom post",
-                "type": "bool",
-                "help_text": "(Optional) Specify, whether the title of an Atom feed should be posted.",
-                "default": true
+                "key": "TranslateAPIKey",
+                "display_name": "Translation API key",
+                "type": "text",
+                "help_text": "The API key of the translation endpoint, if it requires one."
             }
         ]
     }
