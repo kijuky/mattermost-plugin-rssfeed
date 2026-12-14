@@ -193,6 +193,26 @@ func itemTime(item *gofeed.Item) *time.Time {
 	return item.UpdatedParsed
 }
 
+// feedIconURL returns the conventional root favicon URL for the site's feed link.
+func feedIconURL(feedLink string, allowHTTP bool) string {
+	u, err := url.Parse(feedLink)
+	if err != nil || !isAllowedHTTPURL(u, allowHTTP) {
+		return ""
+	}
+	u.Path = "/favicon.ico"
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func isAllowedHTTPURL(u *url.URL, allowHTTP bool) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https") || (allowHTTP && strings.EqualFold(u.Scheme, "http"))
+}
+
 // itemDate returns the item's publication date and time. The response Date header is used when
 // the feed only gives a date or gives no publication date.
 func itemDate(item *gofeed.Item) string {
@@ -412,8 +432,7 @@ func imageURL(element ext.Extension) string {
 	return element.Value
 }
 
-// maxOGImageBody limits how much of an article page is read for its og:image tag, which
-// sites put in the head
+// maxOGImageBody limits how much of an article page is read for its metadata in the head.
 const maxOGImageBody = 1 << 20
 
 // ogImageTimeout bounds a single article page fetch, so one slow page cannot use up the whole
@@ -456,6 +475,36 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *h
 	return "", fetchErr
 }
 
+// postImageAndIcon selects the post image and favicon, using one article-page request for both
+// OGP image and favicon metadata. The root favicon URL is used when the article declares no icon.
+func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink string, allowHTTP bool, client *http.Client) (string, string, error) {
+	image := thumbnailURL(item, feedURL)
+	icon := feedIconURL(feedLink, allowHTTP)
+	var pageErr error
+	if item.Link != "" {
+		pageURL, parseErr := url.Parse(item.Link)
+		if parseErr == nil && isAllowedHTTPURL(pageURL, allowHTTP) {
+			fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+			pageImage, pageIcon, err := fetchArticleMetadataFrom(fetchCtx, item.Link, client, allowHTTP)
+			cancel()
+			if err != nil {
+				pageErr = err
+			} else {
+				if image == "" {
+					image = pageImage
+				}
+				if allowedIconURL(pageIcon, allowHTTP) {
+					icon = pageIcon
+				}
+			}
+		}
+	}
+	if image == "" {
+		image = bodyImageURL(item, feedURL)
+	}
+	return image, icon, pageErr
+}
+
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
 // first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx is
 // fetched again after ogImageRetryDelay; every other failure is returned as an error.
@@ -481,30 +530,71 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) 
 	return "", lastErr
 }
 
+func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool) (string, string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return "", "", ctx.Err()
+			case <-time.After(ogImageRetryDelay):
+			}
+		}
+		image, icon, retry, err := fetchArticleMetadataOnce(ctx, pageURL, client, allowHTTP)
+		if err == nil {
+			return image, icon, nil
+		}
+		lastErr = err
+		if !retry {
+			return "", "", err
+		}
+	}
+	return "", "", lastErr
+}
+
 // fetchOGImageOnce reads the article page once and returns the URL of its first og:image meta
 // tag, or "" when the page has none. The bool reports whether the failure was a 429 or a 5xx,
 // which passes after a moment and is worth fetching again.
 func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) (image string, retry bool, err error) {
+	image, _, retry, err = fetchArticleMetadataOnce(ctx, pageURL, client, true)
+	return image, retry, err
+}
+
+func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool) (image, icon string, retry bool, err error) {
+	parsedURL, parseErr := url.Parse(pageURL)
+	if parseErr != nil || !isAllowedHTTPURL(parsedURL, allowHTTP) {
+		return "", "", false, fmt.Errorf("article page URL uses a disallowed scheme")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	req.Header.Set("User-Agent", userAgent())
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return "", true, fmt.Errorf("article page answered %s", resp.Status)
+		return "", "", true, fmt.Errorf("article page answered %s", resp.Status)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false, fmt.Errorf("article page answered %s", resp.Status)
+		return "", "", false, fmt.Errorf("article page answered %s", resp.Status)
 	}
-
-	return ogImageInPage(resp.Body, pageURL), false, nil
+	metadataURL := pageURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		metadataURL = resp.Request.URL.String()
+	}
+	image, icon = articleMetadataInPage(resp.Body, metadataURL)
+	if icon != "" {
+		iconURL, parseErr := url.Parse(icon)
+		if parseErr != nil || !isAllowedHTTPURL(iconURL, allowHTTP) {
+			icon = ""
+		}
+	}
+	return image, icon, false, nil
 }
 
 func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Client) (string, error) {
@@ -553,9 +643,22 @@ func fetchArticleDateHeaderOnce(ctx context.Context, pageURL string, client *htt
 // that are not publicly reachable. Every redirect hop is dialed through the same check, so a
 // page cannot lead the server to an internal address through a redirect either.
 func ogImageClient() *http.Client {
+	return ogImageClientWithHTTP(false)
+}
+
+func ogImageClientWithHTTP(allowHTTP bool) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = publicDialContext
-	return &http.Client{Transport: transport}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			parsedURL, err := url.Parse(req.URL.String())
+			if err != nil || !isAllowedHTTPURL(parsedURL, allowHTTP) {
+				return fmt.Errorf("redirect uses a disallowed scheme")
+			}
+			return nil
+		},
+	}
 }
 
 // publicDialContext resolves addr and dials it only when every address it resolves to is
@@ -605,30 +708,63 @@ func isPublicAddress(ip net.IP) bool {
 // ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
 // against pageURL, or "" when the body has none
 func ogImageInPage(body io.Reader, pageURL string) string {
+	image, _ := articleMetadataInPage(body, pageURL)
+	return image
+}
+
+func articleMetadataInPage(body io.Reader, pageURL string) (string, string) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
+	var image, icon string
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:
-			return ""
+			return image, icon
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
-			if token.Data != "meta" {
-				continue
-			}
-			ogImage, content := false, ""
-			for _, attr := range token.Attr {
-				switch attr.Key {
-				case "property", "name":
-					ogImage = attr.Val == "og:image"
-				case "content":
-					content = attr.Val
+			if token.Data == "meta" && image == "" {
+				isOGImage, content := false, ""
+				for _, attr := range token.Attr {
+					switch attr.Key {
+					case "property", "name":
+						isOGImage = strings.EqualFold(attr.Val, "og:image")
+					case "content":
+						content = attr.Val
+					}
+				}
+				if isOGImage && content != "" {
+					image = absoluteURL(pageURL, content)
 				}
 			}
-			if ogImage && content != "" {
-				return absoluteURL(pageURL, content)
+			if token.Data == "link" && icon == "" {
+				rel, href := "", ""
+				for _, attr := range token.Attr {
+					switch attr.Key {
+					case "rel":
+						rel = strings.ToLower(attr.Val)
+					case "href":
+						href = attr.Val
+					}
+				}
+				if href != "" && hasIconRel(rel) {
+					icon = absoluteURL(pageURL, href)
+				}
 			}
 		}
 	}
+}
+
+func hasIconRel(rel string) bool {
+	for _, token := range strings.Fields(rel) {
+		if token == "icon" || token == "apple-touch-icon" || token == "mask-icon" {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedIconURL(raw string, allowHTTP bool) bool {
+	parsedURL, err := url.Parse(raw)
+	return err == nil && isAllowedHTTPURL(parsedURL, allowHTTP)
 }
 
 // absoluteURL makes an image URL absolute against the page or feed it was found on

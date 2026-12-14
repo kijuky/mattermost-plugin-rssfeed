@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -295,15 +296,16 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// Current Mattermost Mobile clients translate ImageURL into an image block when
 	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
 	// An article page that cannot be read is logged with what the page answered.
-	client := ogImageClient()
-	image, err := postImage(ctx, feedItem, feedURL, client)
+	client := ogImageClientWithHTTP(config.AllowHTTP)
+	image, authorIcon, err := postImageAndIcon(ctx, feedItem, feedURL, feed.Link, config.AllowHTTP, client)
 	if err != nil {
-		p.API.LogWarn("failed to fetch the image of an article page",
+		p.API.LogWarn("failed to fetch metadata from an article page",
 			"url", feedItem.Link,
 			"error", err.Error())
 	}
 	footer := itemDate(feedItem)
-	if !feedItemHasClock(feedItem) && feedItem.Link != "" {
+	articleURL, articleURLErr := url.Parse(feedItem.Link)
+	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
 		dateCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 		responseDate, dateErr := fetchArticleDateHeader(dateCtx, feedItem.Link, client)
 		cancel()
@@ -328,6 +330,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
+					AuthorIcon: authorIcon,
 					ImageURL:   image,
 					Footer:     footer,
 				},
