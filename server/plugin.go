@@ -246,7 +246,7 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 	}
 
 	for i := range feeds {
-		feeds[i].subscription.Seen = markPosted(feeds[i].seen, feeds[i].posted)
+		feeds[i].subscription.Seen = markPosted(feeds[i].seen, feeds[i].posted, feeds[i].feed)
 		feeds[i].subscription.XML = ""
 		if err := p.updateSubscription(feeds[i].subscription); err != nil {
 			p.API.LogError(err.Error())
