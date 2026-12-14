@@ -83,6 +83,30 @@ func TestMergeSeenIsBounded(t *testing.T) {
 	}
 }
 
+func TestMarkPosted(t *testing.T) {
+	seen := []string{"guid:old"}
+
+	// Only the posted keys join seen, so an item whose post failed is tried again.
+	got := markPosted(seen, []string{"guid:a"})
+	if len(got) != 2 || got[0] != "guid:a" || got[1] != "guid:old" {
+		t.Errorf("expected the posted key and the old key, got %v", got)
+	}
+
+	// A key that is already seen is not added twice.
+	if got := markPosted([]string{"guid:a"}, []string{"guid:a"}); len(got) != 1 {
+		t.Errorf("expected one key, got %v", got)
+	}
+
+	// The number of keys stays bounded, like mergeSeen.
+	seen = []string{}
+	for i := 0; i < maxSeen*2; i++ {
+		seen = append(seen, fmt.Sprintf("guid:%d", i))
+	}
+	if got := len(markPosted(seen, []string{"guid:new"})); got != maxSeen+1 {
+		t.Errorf("unexpected number of keys: %d", got)
+	}
+}
+
 func TestChronological(t *testing.T) {
 	if got := titles(chronological(parse(t, rss1Feed).Items)); got != "First,Second,Third" {
 		t.Errorf("expected date order, got %q", got)

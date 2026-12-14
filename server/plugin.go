@@ -150,19 +150,32 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 		return nil
 	}
 
+	// An item whose post could not be created stays out of seen, so that the next
+	// heartbeat tries it again instead of dropping it for good.
+	posted := []string{}
+
 	// if this is a new subscription only post the latest
-	// and not spam the channel
+	// and not spam the channel. The items left unposted are still marked as
+	// handled, so that they are not posted on a later heartbeat.
 	if len(seen) == 0 {
+		for _, item := range items[:len(items)-1] {
+			posted = append(posted, itemKey(item))
+		}
 		items = items[len(items)-1:]
 	}
 
 	for _, item := range items {
-		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
+		if err := p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item); err != nil {
+			continue
+		}
+		posted = append(posted, itemKey(item))
 	}
 
-	subscription.Seen = mergeSeen(seen, newFeed)
+	subscription.Seen = markPosted(seen, posted)
 	subscription.XML = ""
-	p.updateSubscription(subscription)
+	if err := p.updateSubscription(subscription); err != nil {
+		return err
+	}
 
 	return nil
 }

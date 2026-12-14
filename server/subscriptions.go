@@ -103,7 +103,13 @@ func (p *RSSFeedPlugin) storeSubscriptions(s *Subscriptions) error {
 		return err
 	}
 
-	p.API.KVSet(SUBSCRIPTIONS_KEY, b)
+	// The keys of handled items live only in this store, so a failed write must be
+	// reported: the caller then keeps the old seen keys and tries the items again,
+	// which repeats a post rather than losing it.
+	if err := p.API.KVSet(SUBSCRIPTIONS_KEY, b); err != nil {
+		p.API.LogError("failed to store subscriptions: " + err.Error())
+		return err
+	}
 	return nil
 }
 
