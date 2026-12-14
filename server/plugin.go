@@ -150,28 +150,42 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 		return nil
 	}
 
+	// An item whose post could not be created stays out of seen, so that the next
+	// heartbeat tries it again instead of dropping it for good.
+	posted := []string{}
+
 	// if this is a new subscription only post the latest
-	// and not spam the channel
+	// and not spam the channel. The items left unposted are still marked as
+	// handled, so that they are not posted on a later heartbeat.
 	if len(seen) == 0 {
+		for _, item := range items[:len(items)-1] {
+			posted = append(posted, itemKey(item))
+		}
 		items = items[len(items)-1:]
 	}
 
 	// itemGap is the pause between two items of one feed. A site that rate-limits its
 	// article pages answers a burst of requests with a 429, so the posts of one feed are
 	// spaced out. The pause runs even after the context ends: the seen list is saved only
-	// after the loop, and stopping early would post these items again on the next check.
+	// after the loop, and leaving it early would post the items it already posted again on
+	// the next check.
 	const itemGap = time.Second
 
 	for i, item := range items {
 		if i > 0 {
 			time.Sleep(itemGap)
 		}
-		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
+		if err := p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item); err != nil {
+			continue
+		}
+		posted = append(posted, itemKey(item))
 	}
 
-	subscription.Seen = mergeSeen(seen, newFeed)
+	subscription.Seen = markPosted(seen, posted)
 	subscription.XML = ""
-	p.updateSubscription(subscription)
+	if err := p.updateSubscription(subscription); err != nil {
+		return err
+	}
 
 	return nil
 }
