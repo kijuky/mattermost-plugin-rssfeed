@@ -180,12 +180,16 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
-		// Without the text the post shows no image, so the item's image may be attached.
+		// Without the text the post shows no image, so the item's image goes below it.
 		showsImage = false
 	}
-	// The text shows the image when it fits; postImage picks the image to attach, so that a
-	// post never carries two.
-	image := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient())
+	// The text shows the image when it fits; postImage picks the image, so that a post
+	// never carries two. The image goes into the text as Markdown rather than the
+	// attachment's image_url, because Android only draws an attachment image the post
+	// metadata lists, and the server lists none for attachment images.
+	if image := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient()); image != "" {
+		text = appendImage(text, image)
+	}
 
 	post := &model.Post{
 		UserId:    p.botUserID,
@@ -200,7 +204,6 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
-					ImageURL:   image,
 					Footer:     itemDate(feedItem),
 				},
 			},
