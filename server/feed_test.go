@@ -432,6 +432,8 @@ func TestAppendImage(t *testing.T) {
 		{"image alone when the text is empty", "", "https://example.com/a.png", "![](https://example.com/a.png)"},
 		{"image below the text", "hello", "https://example.com/a.png", "hello\n\n![](https://example.com/a.png)"},
 		{"blank text counts as empty", "  ", "https://example.com/a.png", "![](https://example.com/a.png)"},
+		{"a space in the URL is encoded", "hello", "https://example.com/a b.png", "hello\n\n![](https://example.com/a%20b.png)"},
+		{"parentheses in the URL are encoded", "hello", "https://example.com/a_(b).png", "hello\n\n![](https://example.com/a_%28b%29.png)"},
 	}
 	for _, c := range cases {
 		if got := appendImage(c.text, c.url); got != c.want {

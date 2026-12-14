@@ -461,10 +461,24 @@ func appendImage(text, imageURL string) string {
 	if imageURL == "" {
 		return text
 	}
+	image := "![](" + escapeImageURL(imageURL) + ")"
 	if strings.TrimSpace(text) == "" {
-		return "![](" + imageURL + ")"
+		return image
 	}
-	return text + "\n\n![](" + imageURL + ")"
+	return text + "\n\n" + image
+}
+
+// markdownURLBreakers are the characters that end or break a bare Markdown destination: a
+// space or control character ends it, and parentheses only survive when balanced, which no
+// feed can promise. They go out percent-encoded, which every HTTP server reads the same.
+var markdownURLBreakers = strings.NewReplacer(
+	" ", "%20", "\t", "%09", "\n", "%0A", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E",
+)
+
+// escapeImageURL percent-encodes the characters that would break the image URL inside
+// Markdown, so that the destination survives every client's parser
+func escapeImageURL(imageURL string) string {
+	return markdownURLBreakers.Replace(imageURL)
 }
 
 // postText turns the HTML of an item into the text of its post. Text that fits in max characters
