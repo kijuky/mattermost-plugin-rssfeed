@@ -149,13 +149,16 @@ func TestItemDate(t *testing.T) {
 		want string
 	}{
 		{"published wins over updated", &gofeed.Item{
+			Published:       "Sun, 13 Dec 2026 09:05:00 +0900",
 			PublishedParsed: &published,
 			UpdatedParsed:   &updated,
-		}, "2026-12-13 09:05"},
+		}, "2026-12-13 09:05 +09:00"},
 		{"updated when not published", &gofeed.Item{
+			Updated:       "Sun, 13 Dec 2026 09:05:00 +0900",
 			UpdatedParsed: &published,
-		}, "2026-12-13 09:05"},
+		}, "2026-12-13 09:05 +09:00"},
 		{"date only", &gofeed.Item{
+			Published:       "2026-12-13",
 			PublishedParsed: &dateOnly,
 		}, "2026-12-13"},
 		{"no date", &gofeed.Item{}, ""},
@@ -165,6 +168,12 @@ func TestItemDate(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
+	if got := itemDateWithResponseDate(&gofeed.Item{Published: "2026-12-13", PublishedParsed: &dateOnly}, "Sun, 13 Dec 2026 09:05:00 GMT"); got != "2026-12-13 09:05 +00:00" {
+		t.Errorf("date from response header = %q", got)
+	}
+	if got := itemDateWithResponseDate(&gofeed.Item{}, "Sun, 13 Dec 2026 09:05:00 GMT"); got != "2026-12-13 09:05 +00:00" {
+		t.Errorf("date from response header without feed date = %q", got)
+	}
 }
 
 func TestItemDateFromFeed(t *testing.T) {
@@ -172,8 +181,24 @@ func TestItemDateFromFeed(t *testing.T) {
 <item><title>Item</title><link>https://example.com/1</link><pubDate>Sun, 13 Dec 2026 09:05:00 +0900</pubDate></item>
 </channel></rss>`
 
-	if got := itemDate(parse(t, source).Items[0]); got != "2026-12-13 09:05" {
+	if got := itemDate(parse(t, source).Items[0]); got != "2026-12-13 09:05 +09:00" {
 		t.Errorf("unexpected date %q", got)
+	}
+}
+
+func TestFetchArticleDateHeader(t *testing.T) {
+	want := "Sun, 13 Dec 2026 09:05:00 GMT"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", want)
+	}))
+	defer server.Close()
+
+	got, err := fetchArticleDateHeader(context.Background(), server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("Date header = %q, want %q", got, want)
 	}
 }
 

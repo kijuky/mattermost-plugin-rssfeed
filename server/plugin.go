@@ -302,6 +302,19 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			"url", feedItem.Link,
 			"error", err.Error())
 	}
+	footer := itemDate(feedItem)
+	if !feedItemHasClock(feedItem) && feedItem.Link != "" {
+		dateCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+		responseDate, dateErr := fetchArticleDateHeader(dateCtx, feedItem.Link, client)
+		cancel()
+		if dateErr != nil {
+			p.API.LogWarn("failed to fetch the Date header of an article page",
+				"url", feedItem.Link,
+				"error", dateErr.Error())
+		} else {
+			footer = itemDateWithResponseDate(feedItem, responseDate)
+		}
+	}
 	post := &model.Post{
 		UserId:    p.botUserID,
 		ChannelId: channelID,
@@ -316,7 +329,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 					AuthorName: feed.Title,
 					AuthorLink: feed.Link,
 					ImageURL:   image,
-					Footer:     itemDate(feedItem),
+					Footer:     footer,
 				},
 			},
 		},

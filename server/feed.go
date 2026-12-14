@@ -193,36 +193,84 @@ func itemTime(item *gofeed.Item) *time.Time {
 	return item.UpdatedParsed
 }
 
-// itemDate returns when the item was published as "2006-01-02 15:04" in the time zone the feed
-// writes, or "" when the feed does not say. gofeed reports every parsed time in UTC, so the zone
-// is read back from the raw date. An item that gives only a date shows just the date.
+// itemDate returns the item's publication date and time. The response Date header is used when
+// the feed only gives a date or gives no publication date.
 func itemDate(item *gofeed.Item) string {
+	return itemDateWithResponseDate(item, "")
+}
+
+func itemDateWithResponseDate(item *gofeed.Item, responseDate string) string {
 	parsed, raw := item.PublishedParsed, item.Published
 	if parsed == nil {
 		parsed, raw = item.UpdatedParsed, item.Updated
+	}
+	if parsed == nil || !feedHasClock(raw) {
+		if responseTime, err := http.ParseTime(responseDate); err == nil {
+			parsed, raw = &responseTime, responseDate
+		}
 	}
 	if parsed == nil {
 		return ""
 	}
 	when := *parsed
-	if offset, ok := feedOffset(raw); ok {
-		when = when.In(time.FixedZone("", offset))
-	}
-	if when.Hour() == 0 && when.Minute() == 0 && when.Second() == 0 {
+	offset, hasZone := feedOffset(raw)
+	if !feedHasClock(raw) {
 		return when.Format("2006-01-02")
 	}
-	return when.Format("2006-01-02 15:04")
+	if !hasZone {
+		// gofeed normalizes parsed feed dates to UTC when the source has no zone.
+		offset = 0
+	}
+	when = when.In(time.FixedZone("", offset))
+	sign := "+"
+	if offset < 0 {
+		sign = "-"
+		offset = -offset
+	}
+	return when.Format("2006-01-02 15:04") + fmt.Sprintf(" %s%02d:%02d", sign, offset/3600, (offset%3600)/60)
 }
 
-// zoneSuffix matches the UTC offset a feed date can end in: "Z" or "+0900"/"-05:30"
+var feedClock = regexp.MustCompile(`\d{1,2}:\d{2}`)
+
+func feedHasClock(raw string) bool {
+	return feedClock.MatchString(raw)
+}
+
+func feedItemHasClock(item *gofeed.Item) bool {
+	if item.PublishedParsed != nil {
+		return feedHasClock(item.Published)
+	}
+	return item.UpdatedParsed != nil && feedHasClock(item.Updated)
+}
+
+// zoneSuffix matches the UTC offset a feed date can end in: "Z" or "+0900"/"-05:30".
 var zoneSuffix = regexp.MustCompile(`(?:Z|[+-]\d{2}:?\d{2})$`)
+
+var namedZoneSuffix = regexp.MustCompile(`\b(?:UT|UTC|GMT|JST|EST|EDT|CST|CDT|MST|MDT|PST|PDT|WET|WEST|BST|CET|CEST|EET|EEST)$`)
+
+var namedZoneOffsets = map[string]int{
+	"UT": 0, "UTC": 0, "GMT": 0,
+	"JST": 9 * 60 * 60,
+	"EST": -5 * 60 * 60, "EDT": -4 * 60 * 60,
+	"CST": -6 * 60 * 60, "CDT": -5 * 60 * 60,
+	"MST": -7 * 60 * 60, "MDT": -6 * 60 * 60,
+	"PST": -8 * 60 * 60, "PDT": -7 * 60 * 60,
+	"WET": 0, "WEST": 60 * 60, "BST": 60 * 60,
+	"CET": 60 * 60, "CEST": 2 * 60 * 60,
+	"EET": 2 * 60 * 60, "EEST": 3 * 60 * 60,
+}
 
 // feedOffset returns the UTC offset in seconds that a raw feed date gives, or false when the
 // date does not say which zone it is in
 func feedOffset(raw string) (int, bool) {
-	match := zoneSuffix.FindString(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	match := zoneSuffix.FindString(raw)
 	if match == "" {
-		return 0, false
+		match = namedZoneSuffix.FindString(raw)
+		if match == "" {
+			return 0, false
+		}
+		return namedZoneOffsets[match], true
 	}
 	if match == "Z" {
 		return 0, true
@@ -457,6 +505,48 @@ func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) 
 	}
 
 	return ogImageInPage(resp.Body, pageURL), false, nil
+}
+
+func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Client) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(ogImageRetryDelay):
+			}
+		}
+		date, retry, err := fetchArticleDateHeaderOnce(ctx, pageURL, client)
+		if err == nil {
+			return date, nil
+		}
+		lastErr = err
+		if !retry {
+			return "", err
+		}
+	}
+	return "", lastErr
+}
+
+func fetchArticleDateHeaderOnce(ctx context.Context, pageURL string, client *http.Client) (string, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return "", false, err
+	}
+	req.Header.Set("User-Agent", userAgent())
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return "", true, fmt.Errorf("article page answered %s", resp.Status)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", false, fmt.Errorf("article page answered %s", resp.Status)
+	}
+	return resp.Header.Get("Date"), false, nil
 }
 
 // ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
