@@ -87,13 +87,13 @@ func TestMarkPosted(t *testing.T) {
 	seen := []string{"guid:old"}
 
 	// Only the posted keys join seen, so an item whose post failed is tried again.
-	got := markPosted(seen, []string{"guid:a"})
+	got := markPosted(seen, []string{"guid:a"}, nil)
 	if len(got) != 2 || got[0] != "guid:a" || got[1] != "guid:old" {
 		t.Errorf("expected the posted key and the old key, got %v", got)
 	}
 
 	// A key that is already seen is not added twice.
-	if got := markPosted([]string{"guid:a"}, []string{"guid:a"}); len(got) != 1 {
+	if got := markPosted([]string{"guid:a"}, []string{"guid:a"}, nil); len(got) != 1 {
 		t.Errorf("expected one key, got %v", got)
 	}
 
@@ -102,8 +102,28 @@ func TestMarkPosted(t *testing.T) {
 	for i := 0; i < maxSeen*2; i++ {
 		seen = append(seen, fmt.Sprintf("guid:%d", i))
 	}
-	if got := len(markPosted(seen, []string{"guid:new"})); got != maxSeen+1 {
+	if got := len(markPosted(seen, []string{"guid:new"}, nil)); got != maxSeen+1 {
 		t.Errorf("unexpected number of keys: %d", got)
+	}
+}
+
+func TestMarkPostedKeepsAllSeenItemsStillInLargeFeed(t *testing.T) {
+	feed := &gofeed.Feed{}
+	seen := make([]string, 0, maxSeen*2)
+	for i := 0; i < maxSeen*2; i++ {
+		guid := fmt.Sprintf("id:%d", i)
+		seen = append(seen, "guid:"+guid)
+		feed.Items = append(feed.Items, &gofeed.Item{GUID: guid})
+	}
+	newItem := &gofeed.Item{GUID: "new"}
+	feed.Items = append([]*gofeed.Item{newItem}, feed.Items...)
+
+	got := markPosted(seen, []string{"guid:new"}, feed)
+	if len(got) != len(feed.Items) {
+		t.Fatalf("got %d seen keys, want all %d current feed items", len(got), len(feed.Items))
+	}
+	if items := newItems(got, feed); len(items) != 0 {
+		t.Errorf("%d already-handled items became new again", len(items))
 	}
 }
 
