@@ -545,16 +545,36 @@ func svgImageSize(r io.Reader) (width, height int) {
 	}
 }
 
-// svgLength reads an SVG length as a pixel count: a bare number, or one carrying a "px"
-// suffix. Anything else — a percentage, another unit, or nothing usable — reads as 0, and
-// appendImage then leaves the size out.
+// svgUnitFactors converts the absolute SVG lengths to pixels, at the rate the SVG standard
+// fixes: 96 pixels to the inch. A relative unit (a percentage, an em) has no fixed size and
+// is not in the table.
+var svgUnitFactors = map[string]float64{
+	"px": 1,
+	"pt": 96.0 / 72,
+	"pc": 16,
+	"cm": 96 / 2.54,
+	"mm": 96 / 25.4,
+	"in": 96,
+}
+
+// svgLength reads an SVG length as a pixel count: a bare number, which is pixels, or a
+// number carrying one of the absolute units. Anything else — a percentage, a relative unit,
+// or nothing usable — reads as 0, and appendImage then leaves the size out.
 func svgLength(value string) int {
-	value = strings.TrimSuffix(strings.TrimSpace(value), "px")
+	value = strings.TrimSpace(value)
+	factor := 1.0
+	for unit, f := range svgUnitFactors {
+		if strings.HasSuffix(value, unit) {
+			value = strings.TrimSpace(strings.TrimSuffix(value, unit))
+			factor = f
+			break
+		}
+	}
 	number, err := strconv.ParseFloat(value, 64)
 	if err != nil || number <= 0 {
 		return 0
 	}
-	return int(number)
+	return int(number * factor)
 }
 
 // ogImageClient returns an HTTP client for article pages that refuses to connect to addresses

@@ -554,6 +554,23 @@ func TestFetchImageSizeSVG(t *testing.T) {
 			"image/svg+xml", 100, 50, false,
 		},
 		{
+			// Inkscape writes A4 pages in millimetres; at 96 pixels to the inch,
+			// 210mm is 793px and 297mm is 1122px.
+			"millimetres convert at 96 to the inch",
+			`<svg width="210mm" height="297mm"></svg>`,
+			"image/svg+xml", 793, 1122, false,
+		},
+		{
+			"the other absolute units convert too: 1in is 96px, 72pt is 96px, 2pc is 32px",
+			`<svg width="1in" height="72pt"></svg>`,
+			"image/svg+xml", 96, 96, false,
+		},
+		{
+			"centimetres and picas convert too: 2pc is 32px, 2.54cm is 96px",
+			`<svg width="2pc" height="2.54cm"></svg>`,
+			"image/svg+xml", 32, 96, false,
+		},
+		{
 			"a percentage names no pixels",
 			`<svg width="100%" height="100%"></svg>`,
 			"image/svg+xml", 0, 0, false,
