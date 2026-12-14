@@ -21,7 +21,6 @@ import (
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
 	"golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
 )
 
 // maxSeen limits how many keys are kept for items that are no longer in the feed
@@ -378,7 +377,7 @@ var ogImageRetryDelay = time.Second
 // caller can log what the page answered; the item's own image is still tried after it.
 func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) (string, error) {
 	if showsImage {
-		return bodyImageURL(item, feedURL), nil
+		return "", nil
 	}
 	if image := thumbnailURL(item, feedURL); image != "" {
 		return image, nil
@@ -553,75 +552,10 @@ func absoluteURL(pageURL, image string) string {
 func postText(body string, max int) (text string, showsImage bool, err error) {
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
-		showsImage = firstImage(body) != ""
-		if showsImage {
-			body = removeFirstImage(body)
-		}
 		text, err = html2md.ConvertString(body)
-		return text, showsImage, err
+		return text, firstImage(body) != "", err
 	}
 	return escapeMarkdown(truncateText(plain, max)), false, nil
-}
-
-// removeFirstImage removes the image that postImage puts in the attachment's ImageURL,
-// keeping it out of the Markdown path where link preview restrictions can suppress it.
-func removeFirstImage(body string) string {
-	context := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	nodes, err := html.ParseFragment(strings.NewReader(body), context)
-	if err != nil {
-		return body
-	}
-	var remove func(*html.Node) bool
-	remove = func(parent *html.Node) bool {
-		for node := parent.FirstChild; node != nil; node = node.NextSibling {
-			if node.Type == html.ElementNode && node.Data == "img" {
-				parent.RemoveChild(node)
-				return true
-			}
-			if remove(node) {
-				return true
-			}
-		}
-		return false
-	}
-	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	for _, node := range nodes {
-		root.AppendChild(node)
-	}
-	if !remove(root) {
-		return body
-	}
-	var removeEmptyLinks func(*html.Node)
-	removeEmptyLinks = func(parent *html.Node) {
-		for node := parent.FirstChild; node != nil; {
-			next := node.NextSibling
-			removeEmptyLinks(node)
-			if node.Type == html.ElementNode && node.Data == "a" && !hasText(node) {
-				parent.RemoveChild(node)
-			}
-			node = next
-		}
-	}
-	removeEmptyLinks(root)
-	var result strings.Builder
-	for node := root.FirstChild; node != nil; node = node.NextSibling {
-		if err := html.Render(&result, node); err != nil {
-			return body
-		}
-	}
-	return result.String()
-}
-
-func hasText(node *html.Node) bool {
-	if node.Type == html.TextNode && strings.TrimSpace(node.Data) != "" {
-		return true
-	}
-	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		if hasText(child) {
-			return true
-		}
-	}
-	return false
 }
 
 // blockElements end a line of text, so their text must not run into the text around them

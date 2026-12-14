@@ -245,12 +245,6 @@ func TestBodyImageURL(t *testing.T) {
 			"https://example.com/feed.xml",
 			"https://example.com/desc.png",
 		},
-		{
-			"Rakuten image URL keeps its query string",
-			`<rss version="2.0"><channel><title>Example</title><item><title>Item</title><link>https://books.rakuten.co.jp/rb/18928146/</link><description><![CDATA[<div><a href="https://books.rakuten.co.jp/rb/18928146/"><img src="https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128" border="0" /></a></div><p>Publisher details</p>]]></description></item></channel></rss>`,
-			"https://example.com/feed.xml",
-			"https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128",
-		},
 	}
 	for _, c := range cases {
 		if got := bodyImageURL(parse(t, c.source).Items[0], c.feedURL); got != c.want {
@@ -461,7 +455,7 @@ func TestPostImage(t *testing.T) {
 			// An image in the text is the post's only image, even when the feed also names
 			// one and the article page names one too.
 			"the image in the text is the post's only image",
-			itemWithLink("/article", descriptionWithImage+enclosure), true, "https://example.com/desc.png", 0, false,
+			itemWithLink("/article", descriptionWithImage+enclosure), true, "", 0, false,
 		},
 		{
 			"the feed's image comes before the article page",
@@ -612,7 +606,7 @@ func TestPostText(t *testing.T) {
 		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`, false},
 		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…", false},
 		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…", false},
-		{"fits moves the image to the attachment", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi", true},
+		{"fits shows the image", `<p>hi<img src="https://example.com/a.png" alt="a"></p>`, 100, "hi![a](https://example.com/a.png)", true},
 		{"cut drops the image", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…", false},
 	}
 	for _, c := range cases {
