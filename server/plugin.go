@@ -295,9 +295,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	}
 	// The text shows the image when it fits; postImage picks an attachment image only when
 	// the text has none. Keep that image in the attachment's ImageURL so it stays inside the
-	// card. Mattermost includes attachment image URLs in post image metadata, which Android
-	// uses to render the card image. An article page that cannot be read is logged with what
-	// the page answered.
+	// card. Current Mattermost Mobile clients translate the attachment into an image block
+	// when MmBlocksEnabled is on, and the block renderer can measure the loaded image itself.
+	// An article page that cannot be read is logged with what the page answered.
 	client := ogImageClient()
 	image, err := postImage(ctx, feedItem, feedURL, showsImage, client)
 	if err != nil {
