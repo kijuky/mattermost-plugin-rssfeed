@@ -33,7 +33,7 @@
                 "display_name": "Accept feed URLs that use http",
                 "type": "bool",
                 "default": false,
-                "help_text": "http feeds are read without encryption, so /feed subscribe refuses http:// URLs by default. Check this box to accept http feed registrations. Defaults to off."
+                "help_text": "http feeds are read without encryption, so both feed registration and the periodic feed checks refuse http:// URLs by default. Check this box to accept http feeds. Defaults to off."
             },
             {
                 "key": "TranslateTarget",

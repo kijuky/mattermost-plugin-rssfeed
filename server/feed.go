@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,11 +33,23 @@ func userAgent() string {
 	return manifest.ID + "/" + manifest.Version + " (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 }
 
-// fetchFeed downloads and parses a feed. The feed URL itself is not checked here, because
-// subscriptions registered before http was refused still have to be read. Redirects are
-// checked: when allowHTTP is false, a feed that redirects to an http URL is refused before
-// the http request is made, so that an https URL cannot lead to an unencrypted feed.
+// httpRefusedError explains that plain http feeds are refused while the System Console
+// setting AllowHTTP is off.
+func httpRefusedError() error {
+	return errors.New(`feeds over http are not accepted; use an https URL, or check "Accept feed URLs that use http" in the RSSFeed plugin settings`)
+}
+
+// fetchFeed downloads and parses a feed. Plain http is refused unless allowHTTP is set,
+// both for the feed URL itself and for every redirect target, so that an https URL cannot
+// lead to an unencrypted feed. Subscriptions that were registered over http stop being
+// read while http is refused.
 func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Feed, error) {
+	if !allowHTTP {
+		if u, err := url.Parse(feedURL); err == nil && u.Scheme == "http" {
+			return nil, httpRefusedError()
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
 		return nil, err

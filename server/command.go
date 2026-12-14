@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -51,7 +50,7 @@ func feedURLAllowed(rawURL string, allowHTTP bool) error {
 		return fmt.Errorf("not a valid URL: %s", rawURL)
 	}
 	if u.Scheme == "http" && !allowHTTP {
-		return errors.New("feeds over http are not accepted; use an https URL, or check \"Accept feed URLs that use http\" in the RSSFeed plugin settings")
+		return httpRefusedError()
 	}
 	return nil
 }
