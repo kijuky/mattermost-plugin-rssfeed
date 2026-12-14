@@ -224,7 +224,21 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 	}
 	sortPending(pending)
 
+	// itemGap is the pause between two article page fetches of the same feed. A site that
+	// rate-limits its article pages answers a burst of requests with a 429, so the fetches
+	// of one feed are spaced out. The pause runs even after the context ends: the seen list
+	// is saved only after the loop, and leaving it early would post the items it already
+	// posted again on the next check.
+	const itemGap = time.Second
+
+	lastFetch := map[*channelFeed]time.Time{}
 	for _, entry := range pending {
+		if at, ok := lastFetch[entry.feed]; ok {
+			if wait := itemGap - time.Since(at); wait > 0 {
+				time.Sleep(wait)
+			}
+		}
+		lastFetch[entry.feed] = time.Now()
 		if err := p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item); err != nil {
 			continue
 		}
@@ -282,8 +296,15 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// The text shows the image when it fits; postImage picks the image, so that a post
 	// never carries two. The image goes into the text as Markdown rather than the
 	// attachment's image_url, because Android only draws an attachment image the post
-	// metadata lists, and the server lists none for attachment images.
-	if image := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient()); image != "" {
+	// metadata lists, and the server lists none for attachment images. An article page that
+	// cannot be read is logged with what it answered, and the post goes out without the image.
+	image, err := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient())
+	if err != nil {
+		p.API.LogWarn("failed to fetch the image of an article page",
+			"url", feedItem.Link,
+			"error", err.Error())
+	}
+	if image != "" {
 		text = appendImage(text, image)
 	}
 

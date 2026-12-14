@@ -339,21 +339,31 @@ const maxOGImageBody = 1 << 20
 // time a feed gets
 const ogImageTimeout = 10 * time.Second
 
+// ogImageAttempts is how many times an article page is fetched when the site answers with 429
+// or 5xx, because those answers usually pass after a moment
+const ogImageAttempts = 3
+
+// ogImageRetryDelay is the pause before an attempt that follows a 429 or 5xx. The pause ends
+// with the context as well, so it stays inside the ogImageTimeout that bounds the whole fetch.
+// A var so that tests can shorten it.
+var ogImageRetryDelay = time.Second
+
 // postImage returns the URL of the image to attach to a post, or "" when the post should
 // carry none: the item's own image, or the og:image of its article page when the item has
 // none. Feeds often leave the image out and the page names it in its head instead. When the
 // post text already shows an image, attaching one would only repeat it, so "" comes back and
 // the article page is not read. The client is a parameter so that tests can reach a local
-// article page, which the production client refuses (see ogImageClient).
-func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) string {
+// article page, which the production client refuses (see ogImageClient). An article page that
+// cannot be read comes back as an error, so that the caller can log what the page answered.
+func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) (string, error) {
 	if showsImage {
-		return ""
+		return "", nil
 	}
 	if image := thumbnailURL(item, feedURL); image != "" {
-		return image
+		return image, nil
 	}
 	if item.Link == "" {
-		return ""
+		return "", nil
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 	defer cancel()
@@ -361,25 +371,54 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImag
 }
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
-// first og:image meta tag, or "" when the page has none or cannot be read
-func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) string {
+// first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx is
+// fetched again after ogImageRetryDelay; every other failure is returned as an error.
+func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(ogImageRetryDelay):
+			}
+		}
+		image, retry, err := fetchOGImageOnce(ctx, pageURL, client)
+		if err == nil {
+			return image, nil
+		}
+		lastErr = err
+		if !retry {
+			return "", err
+		}
+	}
+	return "", lastErr
+}
+
+// fetchOGImageOnce reads the article page once and returns the URL of its first og:image meta
+// tag, or "" when the page has none. The bool reports whether the failure was a 429 or a 5xx,
+// which passes after a moment and is worth fetching again.
+func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) (image string, retry bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return ""
+		return "", false, err
 	}
 	req.Header.Set("User-Agent", userAgent())
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", false, err
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return "", true, fmt.Errorf("article page answered %s", resp.Status)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ""
+		return "", false, fmt.Errorf("article page answered %s", resp.Status)
 	}
 
-	return ogImageInPage(resp.Body, pageURL)
+	return ogImageInPage(resp.Body, pageURL), false, nil
 }
 
 // ogImageClient returns an HTTP client for article pages that refuses to connect to addresses
