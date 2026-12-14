@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -488,6 +489,110 @@ func TestFetchImageSizeRefusesInternalAddresses(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Errorf("expected no request to the internal address, got %d", hits)
+	}
+}
+
+// minimalWebPOf returns the bytes of the smallest lossless WebP image of the given size: a
+// RIFF/WEBP container with one VP8L chunk carrying nothing but its header, which names the
+// size and needs no more for a decoder to read it.
+func minimalWebPOf(t *testing.T, width, height int) []byte {
+	t.Helper()
+	// The VP8L header: a 0x2f signature, then width-1, height-1, alpha and version packed
+	// into 28 little-endian bits.
+	v := uint32(width-1) | uint32(height-1)<<14
+	header := []byte{0x2f, byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)}
+	length := make([]byte, 4)
+	binary.LittleEndian.PutUint32(length, uint32(len(header)))
+
+	chunk := append([]byte("VP8L"), length...)
+	chunk = append(chunk, header...)
+	body := append([]byte("WEBP"), chunk...)
+
+	var size [4]byte
+	binary.LittleEndian.PutUint32(size[:], uint32(len(body)))
+	return append(append([]byte("RIFF"), size[:]...), body...)
+}
+
+func TestFetchImageSizeWebP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/webp")
+		w.Write(minimalWebPOf(t, 64, 48))
+	}))
+	defer server.Close()
+
+	width, height, err := fetchImageSize(context.Background(), server.URL, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if width != 64 || height != 48 {
+		t.Errorf("got %dx%d, want 64x48", width, height)
+	}
+}
+
+func TestFetchImageSizeSVG(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		contentType string
+		wantWidth   int
+		wantHeight  int
+		wantErr     bool
+	}{
+		{
+			"bare numbers are pixel sizes",
+			`<svg width="64" height="48" xmlns="http://www.w3.org/2000/svg"></svg>`,
+			"image/svg+xml", 64, 48, false,
+		},
+		{
+			"the px suffix counts too",
+			`<svg width="12.5px" height="800px"></svg>`,
+			"image/svg+xml", 12, 800, false,
+		},
+		{
+			"a prologue and a comment come before the tag",
+			"<?xml version=\"1.0\"?>\n<!-- a comment -->\n<svg width=\"100\" height=\"50\"></svg>",
+			"image/svg+xml", 100, 50, false,
+		},
+		{
+			"a percentage names no pixels",
+			`<svg width="100%" height="100%"></svg>`,
+			"image/svg+xml", 0, 0, false,
+		},
+		{
+			"a viewBox alone names no pixels",
+			`<svg viewBox="0 0 100 50"></svg>`,
+			"image/svg+xml", 0, 0, false,
+		},
+		{
+			// The size is read from the document only when its content type says SVG;
+			// without it the body goes to the decoders, which know no SVG.
+			"an SVG without its content type has no size",
+			`<svg width="64" height="48"></svg>`,
+			"", 0, 0, true,
+		},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.contentType != "" {
+				w.Header().Set("Content-Type", c.contentType)
+			}
+			w.Write([]byte(c.body))
+		}))
+		width, height, err := fetchImageSize(context.Background(), server.URL, http.DefaultClient)
+		server.Close()
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("%s: expected an error, got %dx%d", c.name, width, height)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error: %v", c.name, err)
+			continue
+		}
+		if width != c.wantWidth || height != c.wantHeight {
+			t.Errorf("%s: got %dx%d, want %dx%d", c.name, width, height, c.wantWidth, c.wantHeight)
+		}
 	}
 }
 

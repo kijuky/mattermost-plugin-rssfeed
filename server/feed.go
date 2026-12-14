@@ -10,6 +10,7 @@ import (
 	_ "image/png"
 	"io"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	html2md "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
+	_ "golang.org/x/image/webp"
 	"golang.org/x/net/html"
 )
 
@@ -366,6 +368,11 @@ const maxImageHeaderBytes = 1 << 18
 // time a feed gets
 const ogImageTimeout = 10 * time.Second
 
+// imageSizeTimeout bounds a single image size read. It is shorter than ogImageTimeout because
+// the size is only a hint: when the read runs out of time the post still goes out, just
+// without the size named after the image.
+const imageSizeTimeout = 5 * time.Second
+
 // ogImageAttempts is how many times an article page is fetched when the site answers with 429
 // or 5xx, because those answers usually pass after a moment
 const ogImageAttempts = 3
@@ -463,11 +470,13 @@ func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) 
 // size is named after the image in the post's Markdown (see appendImage), so that every
 // client draws the image at its natural size without waiting for the server to measure it,
 // which is the measurement mobile waits for before it draws the image. Only the header is
-// read (maxImageHeaderBytes), so the cost is one short request per post image. The client is
-// the guarded one (see ogImageClient), so an image URL cannot lead the server into its own
-// network either.
+// read (maxImageHeaderBytes), so the cost is one short request per post image, bounded by
+// imageSizeTimeout. SVG images carry their size as text instead of a coded header, so they
+// go through svgImageSize, which reads the size the document names rather than one the
+// decoder measures. The client is the guarded one (see ogImageClient), so an image URL
+// cannot lead the server into its own network either.
 func fetchImageSize(ctx context.Context, imageURL string, client *http.Client) (width, height int, err error) {
-	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+	fetchCtx, cancel := context.WithTimeout(ctx, imageSizeTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, imageURL, nil)
@@ -486,11 +495,66 @@ func fetchImageSize(ctx context.Context, imageURL string, client *http.Client) (
 		return 0, 0, fmt.Errorf("image answered %s", resp.Status)
 	}
 
-	config, _, err := image.DecodeConfig(io.LimitReader(resp.Body, maxImageHeaderBytes))
+	body := io.LimitReader(resp.Body, maxImageHeaderBytes)
+	if isSVG(resp.Header.Get("Content-Type")) {
+		width, height := svgImageSize(body)
+		return width, height, nil
+	}
+	config, _, err := image.DecodeConfig(body)
 	if err != nil {
 		return 0, 0, err
 	}
 	return config.Width, config.Height, nil
+}
+
+// isSVG reports whether an HTTP content type names an SVG document, parameters and all.
+func isSVG(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return err == nil && mediaType == "image/svg+xml"
+}
+
+// svgImageSize returns the pixel size an SVG names in the width and height attributes of
+// its root <svg> tag. Only the head is read (the reader is expected to be limited), so a
+// document that names no size in its opening tag comes back as 0, 0, which the post simply
+// carries without one.
+func svgImageSize(r io.Reader) (width, height int) {
+	t := html.NewTokenizer(r)
+	for {
+		switch t.Next() {
+		case html.ErrorToken:
+			return width, height
+		case html.StartTagToken:
+			name, _ := t.TagName()
+			if !strings.EqualFold(string(name), "svg") {
+				continue
+			}
+			for {
+				key, value, more := t.TagAttr()
+				switch strings.ToLower(string(key)) {
+				case "width":
+					width = svgLength(string(value))
+				case "height":
+					height = svgLength(string(value))
+				}
+				if !more {
+					break
+				}
+			}
+			return width, height
+		}
+	}
+}
+
+// svgLength reads an SVG length as a pixel count: a bare number, or one carrying a "px"
+// suffix. Anything else — a percentage, another unit, or nothing usable — reads as 0, and
+// appendImage then leaves the size out.
+func svgLength(value string) int {
+	value = strings.TrimSuffix(strings.TrimSpace(value), "px")
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || number <= 0 {
+		return 0
+	}
+	return int(number)
 }
 
 // ogImageClient returns an HTTP client for article pages that refuses to connect to addresses

@@ -7,6 +7,7 @@ require (
 	github.com/mattermost/mattermost/server/public v0.6.1
 	github.com/mmcdole/gofeed v1.7.0
 	github.com/robfig/cron/v3 v3.0.1
+	golang.org/x/image v0.48.0
 	golang.org/x/net v0.63.0
 )
 
