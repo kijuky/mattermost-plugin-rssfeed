@@ -1,10 +1,12 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mmcdole/gofeed"
 )
 
 func TestHeartbeatDuration(t *testing.T) {
@@ -112,5 +114,34 @@ func TestConfigurationWillBeSaved(t *testing.T) {
 				t.Errorf("ConfigurationWillBeSaved() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// The items of two feeds interleave in time and are collected feed by feed.
+func TestSortPending(t *testing.T) {
+	day := func(d int) *time.Time {
+		at := time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC)
+		return &at
+	}
+
+	pending := []pendingItem{
+		{item: &gofeed.Item{Title: "A-dec-3", PublishedParsed: day(3)}},
+		{item: &gofeed.Item{Title: "A-no-date"}},
+		{item: &gofeed.Item{Title: "B-dec-1", PublishedParsed: day(1)}},
+		{item: &gofeed.Item{Title: "B-dec-4", PublishedParsed: day(4)}},
+		{item: &gofeed.Item{Title: "B-dec-2", PublishedParsed: day(2)}},
+		{item: &gofeed.Item{Title: "B-no-date"}},
+	}
+
+	sortPending(pending)
+
+	// The dated items go first in date order, and the items whose feed gives no
+	// date go last in the order they were collected in.
+	got := []string{}
+	for _, entry := range pending {
+		got = append(got, entry.item.Title)
+	}
+	if want := "B-dec-1,B-dec-2,A-dec-3,B-dec-4,A-no-date,B-no-date"; strings.Join(got, ",") != want {
+		t.Errorf("unexpected order: got %v, want %v", got, want)
 	}
 }

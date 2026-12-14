@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,11 +76,16 @@ func (p *RSSFeedPlugin) processHeartBeat() error {
 		return err
 	}
 
-	for _, value := range dictionaryOfSubscriptions.Subscriptions {
-		err := p.processSubscription(value)
-		if err != nil {
-			p.API.LogError(err.Error())
-		}
+	// The feeds of one channel are read together and their new items are posted
+	// oldest first, so that a channel with several feeds shows the items in
+	// publication order instead of in the order the feeds happen to be read.
+	byChannel := map[string][]*Subscription{}
+	for _, subscription := range dictionaryOfSubscriptions.Subscriptions {
+		byChannel[subscription.ChannelID] = append(byChannel[subscription.ChannelID], subscription)
+	}
+
+	for _, subscriptions := range byChannel {
+		p.processChannel(subscriptions)
 	}
 
 	return nil
@@ -127,9 +133,118 @@ func (p *RSSFeedPlugin) getHeartbeatInterval() (time.Duration, error) {
 	return heartbeatDuration(p.getConfiguration().Heartbeat, time.Now())
 }
 
-func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
+// channelFeed is one subscription's feed that has been read, kept with the Seen
+// keys the new items were counted against, so that Seen can be updated after
+// the items were posted.
+type channelFeed struct {
+	subscription *Subscription
+	seen         []string
+	posted       []string
+	feed         *gofeed.Feed
+	items        []*gofeed.Item
+}
+
+// pendingItem is a new item waiting to be posted, with the feed it came from.
+type pendingItem struct {
+	feed *channelFeed
+	item *gofeed.Item
+}
+
+// sortPending orders the pending items oldest first, so that the items of a
+// channel are posted in publication order even though they come from different
+// feeds. The sort is stable, so items that cannot be ordered by date keep the
+// order they were collected in.
+func sortPending(pending []pendingItem) {
+	slices.SortStableFunc(pending, func(a, b pendingItem) int {
+		return byPublicationDate(a.item, b.item)
+	})
+}
+
+// byPublicationDate orders items oldest first. An item whose feed gives no date
+// cannot be placed on the timeline, so it goes last.
+func byPublicationDate(a, b *gofeed.Item) int {
+	timeA, timeB := itemTime(a), itemTime(b)
+	switch {
+	case timeA == nil && timeB == nil:
+		return 0
+	case timeA == nil:
+		return 1
+	case timeB == nil:
+		return -1
+	default:
+		return timeA.Compare(*timeB)
+	}
+}
+
+// processChannel reads the feeds of one channel and posts their new items
+// oldest first. A feed that cannot be read is logged and skipped, and the other
+// feeds of the channel are still posted.
+func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
+	// Reading in URL order keeps a run reproducible: items whose feed gives no
+	// date keep the order they were collected in.
+	slices.SortFunc(subscriptions, func(a, b *Subscription) int {
+		return strings.Compare(a.URL, b.URL)
+	})
+
+	feeds := []channelFeed{}
+	for _, subscription := range subscriptions {
+		seen, feed, err := p.readFeed(subscription)
+		if err != nil {
+			p.API.LogError(err.Error())
+			continue
+		}
+
+		items := chronological(newItems(seen, feed))
+		if len(items) == 0 {
+			continue
+		}
+
+		// An item whose post could not be created stays out of seen, so that
+		// the next heartbeat tries it again instead of dropping it for good.
+		posted := []string{}
+
+		// if this is a new subscription only post the latest
+		// and not spam the channel. The items left unposted are still marked
+		// as handled, so that they are not posted on a later heartbeat.
+		if len(seen) == 0 {
+			for _, item := range items[:len(items)-1] {
+				posted = append(posted, itemKey(item))
+			}
+			items = items[len(items)-1:]
+		}
+
+		feeds = append(feeds, channelFeed{subscription: subscription, seen: seen, posted: posted, feed: feed, items: items})
+	}
+
+	pending := []pendingItem{}
+	for i := range feeds {
+		for _, item := range feeds[i].items {
+			pending = append(pending, pendingItem{feed: &feeds[i], item: item})
+		}
+	}
+	sortPending(pending)
+
+	for _, entry := range pending {
+		if err := p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item); err != nil {
+			continue
+		}
+		entry.feed.posted = append(entry.feed.posted, itemKey(entry.item))
+	}
+
+	for i := range feeds {
+		feeds[i].subscription.Seen = markPosted(feeds[i].seen, feeds[i].posted)
+		feeds[i].subscription.XML = ""
+		if err := p.updateSubscription(feeds[i].subscription); err != nil {
+			p.API.LogError(err.Error())
+		}
+	}
+}
+
+// readFeed fetches the feed of one subscription and returns the Seen keys the
+// new items are counted against, together with the parsed feed.
+func (p *RSSFeedPlugin) readFeed(subscription *Subscription) ([]string, *gofeed.Feed, error) {
 	if len(subscription.URL) == 0 {
-		return errors.New("no url supplied")
+		return nil, nil, errors.New("no url supplied")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -137,34 +252,15 @@ func (p *RSSFeedPlugin) processSubscription(subscription *Subscription) error {
 
 	newFeed, err := fetchFeed(ctx, subscription.URL, p.getConfiguration().AllowHTTP)
 	if err != nil {
-		return fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
+		return nil, nil, fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
 
 	seen, err := subscription.seenKeys()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	items := chronological(newItems(seen, newFeed))
-	if len(items) == 0 {
-		return nil
-	}
-
-	// if this is a new subscription only post the latest
-	// and not spam the channel
-	if len(seen) == 0 {
-		items = items[len(items)-1:]
-	}
-
-	for _, item := range items {
-		p.createBotPost(ctx, subscription.ChannelID, newFeed, subscription.URL, item)
-	}
-
-	subscription.Seen = mergeSeen(seen, newFeed)
-	subscription.XML = ""
-	p.updateSubscription(subscription)
-
-	return nil
+	return seen, newFeed, nil
 }
 
 func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedURL string, feedItem *gofeed.Item) error {
