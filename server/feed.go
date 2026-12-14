@@ -302,13 +302,25 @@ const maxOGImageBody = 1 << 20
 // time a feed gets
 const ogImageTimeout = 10 * time.Second
 
-// fetchOGImage returns the og:image URL of an article page, or "" when the page has none or
-// cannot be read. Feeds often leave the image out and the page names it in its head instead.
-// The page is fetched with ogImageClient, which refuses internal addresses, so that a feed
-// item's link, which the feed itself controls, cannot make the server fetch from a network
-// the server belongs to.
-func fetchOGImage(ctx context.Context, pageURL string) string {
-	return fetchOGImageFrom(ctx, pageURL, ogImageClient())
+// postImage returns the URL of the image to attach to a post, or "" when the post should
+// carry none: the item's own image, or the og:image of its article page when the item has
+// none. Feeds often leave the image out and the page names it in its head instead. When the
+// post text already shows an image, attaching one would only repeat it, so "" comes back and
+// the article page is not read. The client is a parameter so that tests can reach a local
+// article page, which the production client refuses (see ogImageClient).
+func postImage(ctx context.Context, item *gofeed.Item, feedURL string, showsImage bool, client *http.Client) string {
+	if showsImage {
+		return ""
+	}
+	if image := thumbnailURL(item, feedURL); image != "" {
+		return image
+	}
+	if item.Link == "" {
+		return ""
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
+	defer cancel()
+	return fetchOGImageFrom(fetchCtx, item.Link, client)
 }
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its

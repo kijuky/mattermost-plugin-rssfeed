@@ -180,18 +180,12 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if err != nil {
 		p.API.LogError(err.Error())
 		text = ""
+		// Without the text the post shows no image, so the item's image may be attached.
+		showsImage = false
 	}
-	// the text already shows the image, so a second one below it would only repeat it
-	image := ""
-	if !showsImage {
-		image = thumbnailURL(feedItem, feedURL)
-	}
-	// the feed may leave the image to the article page, which names it in its head
-	if image == "" && feedItem.Link != "" {
-		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-		defer cancel()
-		image = fetchOGImage(fetchCtx, feedItem.Link)
-	}
+	// The text shows the image when it fits; postImage picks the image to attach, so that a
+	// post never carries two.
+	image := postImage(ctx, feedItem, feedURL, showsImage, ogImageClient())
 
 	post := &model.Post{
 		UserId:    p.botUserID,
