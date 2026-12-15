@@ -24,11 +24,12 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	Heartbeat      string
-	MaxTextLength  optionalInt
-	MaxTitleLength optionalInt
-	AllowHTTP      bool
-	UserAgent      string
+	Heartbeat                string
+	MaxTextLength            optionalInt
+	MaxTitleLength           optionalInt
+	TitleSimilarityThreshold optionalInt
+	AllowHTTP                bool
+	UserAgent                string
 
 	TranslateEndpoint string
 	TranslateAPIKey   string
@@ -40,6 +41,10 @@ const defaultMaxTextLength = 100
 
 // defaultMaxTitleLength is used when the title length has not been set in the System Console
 const defaultMaxTitleLength = 30
+
+// defaultTitleSimilarityThreshold is used when the similarity threshold has not been set in
+// the System Console
+const defaultTitleSimilarityThreshold = 80
 
 // translateEnabled reports whether posts should be translated, which needs both a target
 // language and an endpoint
@@ -72,6 +77,16 @@ func (c *configuration) maxTitleLength() int {
 		return defaultMaxTitleLength
 	}
 	return c.MaxTitleLength.value
+}
+
+// titleSimilarityThreshold returns how similar an item's text must be to its title, as a
+// percent from 0 to 100, for the text to count as a repeat of the title and be left out of
+// the post; 0 or less turns the check off
+func (c *configuration) titleSimilarityThreshold() int {
+	if !c.TitleSimilarityThreshold.set {
+		return defaultTitleSimilarityThreshold
+	}
+	return c.TitleSimilarityThreshold.value
 }
 
 // optionalInt is a number setting that also remembers whether it has been set. The System Console

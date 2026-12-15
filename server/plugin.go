@@ -282,7 +282,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	config := p.getConfiguration()
 
 	title := feedItem.Title
-	body := itemBody(feedItem)
+	body := itemBody(feedItem, config.titleSimilarityThreshold())
 	if config.translateEnabled() && needsTranslation(feed.Language, config.TranslateTarget) {
 		title, body = p.translateItem(ctx, feed, title, body)
 	}

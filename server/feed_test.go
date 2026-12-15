@@ -581,41 +581,90 @@ func TestIsPublicAddress(t *testing.T) {
 }
 
 func TestItemBody(t *testing.T) {
-	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}); got != "Summary" {
+	if got := itemBody(&gofeed.Item{Description: "Summary", Content: "Content"}, 100); got != "Summary" {
 		t.Errorf("expected the summary, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}); got != "Content" {
+	if got := itemBody(&gofeed.Item{Description: " ", Content: "Content"}, 100); got != "Content" {
 		t.Errorf("expected the content, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title"}, 100); got != "" {
 		t.Errorf("a summary that repeats the title should be left out, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: " Title ", Description: "<p>  Title  </p>"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: " Title ", Description: "<p>  Title  </p>"}, 100); got != "" {
 		t.Errorf("the markup and the spaces around a repeated title should not keep it, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Description: `<p><img src="https://example.com/thumb.png" width="60" height="60" align="left" />Title</p><br clear="left" />`}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: `<p><img src="https://example.com/thumb.png" width="60" height="60" align="left" />Title</p><br clear="left" />`}, 100); got != "" {
 		t.Errorf("a summary that is a thumbnail and the title should be left out, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Content: "Title"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Content: "Title"}, 100); got != "" {
 		t.Errorf("content that repeats the title should be left out, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "<p>The article body</p>"}); got != "<p>The article body</p>" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "<p>The article body</p>"}, 100); got != "<p>The article body</p>" {
 		t.Errorf("a summary that repeats the title should give way to fuller content, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "Title"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title", Content: "Title"}, 100); got != "" {
 		t.Errorf("a summary and content that both repeat the title should be left out, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "A  title", Description: "<p>A title</p>"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "A  title", Description: "<p>A title</p>"}, 100); got != "" {
 		t.Errorf("whitespace inside a repeated title should not keep it, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Tom & Jerry", Description: "<p>Tom &amp; Jerry</p>"}); got != "" {
+	if got := itemBody(&gofeed.Item{Title: "Tom & Jerry", Description: "<p>Tom &amp; Jerry</p>"}, 100); got != "" {
 		t.Errorf("an entity in the title should be compared decoded, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Title: "Title", Description: "<p>Title and more</p>"}); got != "<p>Title and more</p>" {
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "<p>Title and more</p>"}, 100); got != "<p>Title and more</p>" {
 		t.Errorf("a summary that adds to the title should be kept, got %q", got)
 	}
-	if got := itemBody(&gofeed.Item{Description: " [&hellip;]", Content: "Content"}); got != " [&hellip;]" {
+	if got := itemBody(&gofeed.Item{Description: " [&hellip;]", Content: "Content"}, 100); got != " [&hellip;]" {
 		t.Errorf("the marker is dropped in postText, so a marker-only summary passes through as-is, got %q", got)
+	}
+}
+
+func TestItemBodySimilarity(t *testing.T) {
+	title := "先週の旅行で撮った可愛い猫の画像をまとめて貼っていくスレッドです"
+	// The wrapper is the title in the site's read-more link: its text is the title plus
+	// eight characters, which lands on exactly 80 percent similarity.
+	wrapper := "<p><a href=\"https://example.com/1\">「" + title + "」の続きを見る</a></p>"
+	if got := itemBody(&gofeed.Item{Title: title, Description: wrapper}, 80); got != "" {
+		t.Errorf("a summary at the threshold should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: title, Description: wrapper}, 81); got != wrapper {
+		t.Errorf("a summary one percent below the threshold should be kept, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: title, Description: wrapper}, 100); got != wrapper {
+		t.Errorf("at 100 only an exact repeat should be left out, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "Title", Description: "Title"}, 0); got != "Title" {
+		t.Errorf("a threshold of 0 should turn the check off, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: title, Description: "<p>猫の画像をたくさん集めました</p>"}, 80); got != "<p>猫の画像をたくさん集めました</p>" {
+		t.Errorf("a summary that says something else should be kept, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: title, Description: wrapper, Content: "<p>The article body</p>"}, 80); got != "<p>The article body</p>" {
+		t.Errorf("a summary that repeats the title should give way to fuller content, got %q", got)
+	}
+	if got := itemBody(&gofeed.Item{Title: "abcd", Description: "abcde"}, 100); got != "abcde" {
+		t.Errorf("at 100 near-equal text should be kept, got %q", got)
+	}
+}
+
+func TestSimilarity(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want int
+	}{
+		{"equal", "abc", "abc", 100},
+		{"both empty", "", "", 100},
+		{"one insertion", "abc", "abcd", 75},
+		{"one replacement", "abc", "abd", 66},
+		{"no overlap", "abc", "xyz", 0},
+		{"empty against text", "", "abc", 0},
+		{"characters not bytes", "abあ", "abい", 66},
+	}
+	for _, c := range cases {
+		if got := similarity([]rune(c.a), []rune(c.b)); got != c.want {
+			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
+		}
 	}
 }
 
@@ -727,6 +776,26 @@ func TestMaxTitleLength(t *testing.T) {
 			t.Fatalf("%s: %v", source, err)
 		}
 		if got := c.maxTitleLength(); got != want {
+			t.Errorf("%s: got %d, want %d", source, got, want)
+		}
+	}
+}
+
+func TestTitleSimilarityThreshold(t *testing.T) {
+	cases := map[string]int{
+		`{}`:                                 defaultTitleSimilarityThreshold,
+		`{"TitleSimilarityThreshold": null}`: defaultTitleSimilarityThreshold,
+		`{"TitleSimilarityThreshold": ""}`:   defaultTitleSimilarityThreshold,
+		`{"TitleSimilarityThreshold": 90}`:   90,
+		`{"TitleSimilarityThreshold": "60"}`: 60,
+		`{"TitleSimilarityThreshold": 0}`:    0,
+	}
+	for source, want := range cases {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if got := c.titleSimilarityThreshold(); got != want {
 			t.Errorf("%s: got %d, want %d", source, got, want)
 		}
 	}
