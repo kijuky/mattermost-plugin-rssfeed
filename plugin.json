@@ -29,6 +29,13 @@
                 "help_text": "Longer summaries and contents are cut at about this many characters. Set 0 to post the whole text. Defaults to 100."
             },
             {
+                "key": "MaxTitleLength",
+                "display_name": "Maximum length of the post title (characters)",
+                "type": "number",
+                "default": 30,
+                "help_text": "Longer titles are cut at about this many characters. Set 0 to post the whole title. Defaults to 30."
+            },
+            {
                 "key": "AllowHTTP",
                 "display_name": "Accept feed URLs that use http",
                 "type": "bool",

@@ -24,9 +24,10 @@ import (
 // If you add non-reference types to your configuration struct, be sure to rewrite Clone as a deep
 // copy appropriate for your types.
 type configuration struct {
-	Heartbeat     string
-	MaxTextLength optionalInt
-	AllowHTTP     bool
+	Heartbeat      string
+	MaxTextLength  optionalInt
+	MaxTitleLength optionalInt
+	AllowHTTP      bool
 
 	TranslateEndpoint string
 	TranslateAPIKey   string
@@ -35,6 +36,9 @@ type configuration struct {
 
 // defaultMaxTextLength is used when the length has not been set in the System Console
 const defaultMaxTextLength = 100
+
+// defaultMaxTitleLength is used when the title length has not been set in the System Console
+const defaultMaxTitleLength = 30
 
 // translateEnabled reports whether posts should be translated, which needs both a target
 // language and an endpoint
@@ -48,6 +52,14 @@ func (c *configuration) maxTextLength() int {
 		return defaultMaxTextLength
 	}
 	return c.MaxTextLength.value
+}
+
+// maxTitleLength returns how many characters of an item's title to post; 0 or less means all of it
+func (c *configuration) maxTitleLength() int {
+	if !c.MaxTitleLength.set {
+		return defaultMaxTitleLength
+	}
+	return c.MaxTitleLength.value
 }
 
 // optionalInt is a number setting that also remembers whether it has been set. The System Console
