@@ -36,6 +36,13 @@
                 "help_text": "Longer titles are cut at about this many characters. Set 0 to post the whole title. Defaults to 30."
             },
             {
+                "key": "TitleSimilarityThreshold",
+                "display_name": "Title similarity threshold (percent)",
+                "type": "number",
+                "default": 80,
+                "help_text": "An item's text is left out of the post when it is at least this similar to the title, because it repeats the title and adds nothing. Similarity counts the character edits between the two texts (Levenshtein distance) over the longer one: 100 leaves out exact repeats only, a lower value also leaves out near repeats such as a title wrapped in the site's read-more link, and 0 turns the check off. Defaults to 80."
+            },
+            {
                 "key": "AllowHTTP",
                 "display_name": "Accept feed URLs that use http",
                 "type": "bool",

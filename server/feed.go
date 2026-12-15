@@ -892,16 +892,17 @@ func escapeMarkdown(text string) string {
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
 // content when it has no summary. A summary that only repeats the title gives way to the full
 // content when that says more than the title does, and comes back empty when both only repeat
-// it, so that the post does not show the title twice.
-func itemBody(item *gofeed.Item) string {
+// it, so that the post does not show the title twice. The threshold is how similar the texts
+// must be to the title, as a percent from 0 to 100, to count as a repeat.
+func itemBody(item *gofeed.Item, threshold int) string {
 	summary, content := item.Description, item.Content
 	if strings.TrimSpace(summary) == "" {
 		summary, content = content, summary
 	}
-	if !repeatsTitle(item.Title, summary) {
+	if !repeatsTitle(item.Title, summary, threshold) {
 		return summary
 	}
-	if strings.TrimSpace(content) != "" && !repeatsTitle(item.Title, content) {
+	if strings.TrimSpace(content) != "" && !repeatsTitle(item.Title, content, threshold) {
 		return content
 	}
 	return ""
@@ -910,7 +911,57 @@ func itemBody(item *gofeed.Item) string {
 // repeatsTitle reports whether the HTML body only repeats the item's title. Feeds often put
 // the title into the summary again, and a post that shows it twice adds nothing, so the body
 // is left out when its text says no more than the title does. Both sides go through plainText,
-// so the comparison is on text with its whitespace collapsed and its entities decoded.
-func repeatsTitle(title, body string) bool {
-	return plainText(body) == plainText(title)
+// so the comparison is on text with its whitespace collapsed and its entities decoded. The
+// threshold is how similar the two must be, as a percent from 0 to 100: 100 leaves out exact
+// repeats only, a lower value also leaves out near repeats such as a title wrapped in the
+// site's read-more link, and 0 or less turns the check off.
+func repeatsTitle(title, body string, threshold int) bool {
+	if threshold <= 0 {
+		return false
+	}
+	titleText, bodyText := plainText(title), plainText(body)
+	if titleText == bodyText {
+		return true
+	}
+	if threshold >= 100 {
+		return false
+	}
+	titleRunes, bodyRunes := []rune(titleText), []rune(bodyText)
+	// The distance is at least the difference in length, so the similarity is at most the
+	// shorter length over the longer one; when even that is below the threshold, the two
+	// texts cannot be close enough and the distance need not be computed.
+	long, short := max(len(titleRunes), len(bodyRunes)), min(len(titleRunes), len(bodyRunes))
+	if short*100 < threshold*long {
+		return false
+	}
+	return similarity(titleRunes, bodyRunes) >= threshold
+}
+
+// similarity returns how alike two texts are as a percent from 0 to 100, by the Levenshtein
+// distance (the fewest single-character insertions, deletions, and replacements that turn one
+// text into the other) over the longer text's length: 100 when the texts are equal, and lower
+// as they differ more. It counts characters, not bytes, so texts in any script compare the
+// same way.
+func similarity(a, b []rune) int {
+	long := max(len(a), len(b))
+	if long == 0 {
+		return 100
+	}
+	previous := make([]int, len(b)+1)
+	for j := range previous {
+		previous[j] = j
+	}
+	current := make([]int, len(b)+1)
+	for i := 1; i <= len(a); i++ {
+		current[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			current[j] = min(previous[j]+1, current[j-1]+1, previous[j-1]+cost)
+		}
+		previous, current = current, previous
+	}
+	return (long - previous[len(b)]) * 100 / long
 }
