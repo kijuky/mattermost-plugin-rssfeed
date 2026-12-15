@@ -299,22 +299,27 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// Current Mattermost Mobile clients translate ImageURL into an image block when
 	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
 	// An article page that cannot be read is logged with what the page answered.
+	// A feed may link to its article over http even though the site serves https. The
+	// posted link and the article fetch both use the https form, while the item itself
+	// keeps its original link so the seen key (itemKey) is unchanged.
+	fetchItem := *feedItem
+	fetchItem.Link = upgradeHTTPToHTTPS(feedItem.Link, config.AllowHTTP)
 	client := ogImageClientWithHTTP(config.AllowHTTP)
-	image, authorIcon, err := postImageAndIcon(ctx, feedItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent())
+	image, authorIcon, err := postImageAndIcon(ctx, &fetchItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent())
 	if err != nil {
 		p.API.LogWarn("failed to fetch metadata from an article page",
-			"url", feedItem.Link,
+			"url", fetchItem.Link,
 			"error", err.Error())
 	}
 	footer := itemDate(feedItem)
-	articleURL, articleURLErr := url.Parse(feedItem.Link)
+	articleURL, articleURLErr := url.Parse(fetchItem.Link)
 	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
 		dateCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-		responseDate, dateErr := fetchArticleDateHeader(dateCtx, feedItem.Link, client, config.fetchUserAgent())
+		responseDate, dateErr := fetchArticleDateHeader(dateCtx, fetchItem.Link, client, config.fetchUserAgent())
 		cancel()
 		if dateErr != nil {
 			p.API.LogWarn("failed to fetch the Date header of an article page",
-				"url", feedItem.Link,
+				"url", fetchItem.Link,
 				"error", dateErr.Error())
 		} else {
 			footer = itemDateWithResponseDate(feedItem, responseDate)
@@ -328,7 +333,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			"attachments": []*model.MessageAttachment{
 				{
 					Title:      title,
-					TitleLink:  feedItem.Link,
+					TitleLink:  fetchItem.Link,
 					Text:       text,
 					Timestamp:  feedItem.Published,
 					AuthorName: feed.Title,

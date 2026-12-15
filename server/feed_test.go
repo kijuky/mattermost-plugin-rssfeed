@@ -257,6 +257,28 @@ func TestThumbnailURL(t *testing.T) {
 	}
 }
 
+func TestUpgradeHTTPToHTTPS(t *testing.T) {
+	cases := []struct {
+		name      string
+		link      string
+		allowHTTP bool
+		want      string
+	}{
+		{"http upgraded when http is off", "http://www.asahi.com/articles/1.html", false, "https://www.asahi.com/articles/1.html"},
+		{"https left alone when http is off", "https://example.com/1.html", false, "https://example.com/1.html"},
+		{"http left alone when http is allowed", "http://www.asahi.com/articles/1.html", true, "http://www.asahi.com/articles/1.html"},
+		{"scheme case is normalized", "HTTP://example.com/1.html", false, "https://example.com/1.html"},
+		{"query and fragment kept", "http://example.com/1.html?a=1#x", false, "https://example.com/1.html?a=1#x"},
+		{"empty link kept", "", false, ""},
+		{"non http scheme kept", "ftp://example.com/1.html", false, "ftp://example.com/1.html"},
+	}
+	for _, tc := range cases {
+		if got := upgradeHTTPToHTTPS(tc.link, tc.allowHTTP); got != tc.want {
+			t.Errorf("%s: upgradeHTTPToHTTPS(%q, %v) = %q, want %q", tc.name, tc.link, tc.allowHTTP, got, tc.want)
+		}
+	}
+}
+
 func TestBodyImageURL(t *testing.T) {
 	// The image may live in the content or in the description, and may be a path on the
 	// feed's own site; Mattermost cannot tell where such a path lives, so it must come out
