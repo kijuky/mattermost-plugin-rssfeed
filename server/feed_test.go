@@ -614,6 +614,9 @@ func TestItemBody(t *testing.T) {
 	if got := itemBody(&gofeed.Item{Title: "Title", Description: "<p>Title and more</p>"}); got != "<p>Title and more</p>" {
 		t.Errorf("a summary that adds to the title should be kept, got %q", got)
 	}
+	if got := itemBody(&gofeed.Item{Description: " [&hellip;]", Content: "Content"}); got != " [&hellip;]" {
+		t.Errorf("the marker is dropped in postText, so a marker-only summary passes through as-is, got %q", got)
+	}
 }
 
 func TestTruncateText(t *testing.T) {
@@ -670,6 +673,10 @@ func TestPostText(t *testing.T) {
 		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
 		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
 		{"fits removes the image but keeps text", `<p>hi<a href="https://example.com/"><img src="https://example.com/a.png" alt="a"></a> there</p>`, 100, "hi there"},
+		{"image-only summary becomes empty text", `<p><img src="https://example.com/thumb.png" /></p>`, 100, ""},
+		{"image-only summary with the read-more marker becomes empty text", `<p><img src="https://example.com/thumb.png" /></p> [&#8230;]`, 100, ""},
+		{"trailing read-more marker with the spaces around it is dropped", "Text [&hellip;] ", 100, "Text"},
+		{"read-more marker inside the text is part of it", "The [&#8230;] stands for the end", 100, `The \[…] stands for the end`},
 		{"Rakuten summary keeps only its text", `<div><a href="https://books.rakuten.co.jp/rb/18928146/"><img src="https://tshop.r10s.jp/book/cabinet/0374/4912171180374.jpg?fitin=128:128" border="0" /></a></div><p>出版社名：新潮社／発売日：2026年12月28日／990 円（税込）／送料無料</p>`, 100, "出版社名：新潮社／発売日：2026年12月28日／990 円（税込）／送料無料"},
 		{"cut removes the image and truncates text", `<p><img src="https://example.com/a.png">hello world again</p>`, 12, "hello world…"},
 		{"removes embedded media", `<p>before</p><iframe src="https://example.com/embed">video</iframe><p>after</p>`, 100, "before\n\nafter"},
