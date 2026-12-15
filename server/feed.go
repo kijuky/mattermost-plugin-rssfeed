@@ -213,6 +213,24 @@ func isAllowedHTTPURL(u *url.URL, allowHTTP bool) bool {
 	return strings.EqualFold(u.Scheme, "https") || (allowHTTP && strings.EqualFold(u.Scheme, "http"))
 }
 
+// upgradeHTTPToHTTPS rewrites an http article URL to https, but only when http is not
+// allowed (AllowHTTP off). Some feeds link to their article pages over http even though the
+// site serves them over https. Left as-is, such a link is posted as a plain http link and the
+// article page is skipped by the https-only fetch gate, so no thumbnail is ever read. Upgrading
+// the scheme makes both the posted link and the article fetch use https. When AllowHTTP is on,
+// http is an explicit choice, so the link is left untouched.
+func upgradeHTTPToHTTPS(link string, allowHTTP bool) string {
+	if allowHTTP {
+		return link
+	}
+	u, err := url.Parse(link)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+		return link
+	}
+	u.Scheme = "https"
+	return u.String()
+}
+
 // itemDate returns the item's publication date and time. The response Date header is used when
 // the feed only gives a date or gives no publication date.
 func itemDate(item *gofeed.Item) string {
