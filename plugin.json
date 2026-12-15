@@ -39,7 +39,7 @@
                 "key": "UserAgent",
                 "display_name": "User-Agent for feed fetches",
                 "type": "text",
-                "help_text": "The User-Agent header the plugin sends when it reads feeds, article pages and favicons. Some sites answer the plugin's own identifier with a 403; set a different value, such as a browser's User-Agent, there if a feed is refused. Leave empty to send the plugin's own identifier."
+                "help_text": "The User-Agent header the plugin sends when it reads feeds and article pages. Some sites answer the plugin's own identifier with a 403; set a different value, such as a browser's User-Agent, there if a feed is refused. Leave empty to send the plugin's own identifier."
             },
             {
                 "key": "TranslateTarget",

@@ -44,7 +44,7 @@ func (c *configuration) translateEnabled() bool {
 }
 
 // fetchUserAgent returns the User-Agent header for every outbound request the plugin makes
-// (feeds, article pages and images): the override set in the System Console when one is set,
+// (feeds and article pages): the override set in the System Console when one is set,
 // and the plugin's own identifier otherwise. Some sites answer the plugin's identifier with
 // a 403, so the override lets an administrator send a different User-Agent instead.
 func (c *configuration) fetchUserAgent() string {
