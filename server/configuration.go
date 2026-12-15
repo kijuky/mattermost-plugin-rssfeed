@@ -44,7 +44,7 @@ const defaultMaxTitleLength = 30
 
 // defaultTitleSimilarityThreshold is used when the similarity threshold has not been set in
 // the System Console
-const defaultTitleSimilarityThreshold = 80
+const defaultTitleSimilarityThreshold = 70
 
 // translateEnabled reports whether posts should be translated, which needs both a target
 // language and an endpoint
