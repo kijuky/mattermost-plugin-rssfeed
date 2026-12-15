@@ -28,7 +28,8 @@ const maxSeen = 500
 
 // userAgent identifies the plugin to the sites it fetches, in the usual
 // Product/Version (comment) form. Go does not send a User-Agent by default and some
-// sites (e.g. Wikimedia) reject such requests with 403.
+// sites (e.g. Wikimedia) reject such requests with 403. It is the default; the
+// UserAgent setting replaces it for every outbound request (see configuration.fetchUserAgent).
 func userAgent() string {
 	return manifest.ID + "/" + manifest.Version + " (+https://github.com/kijuky/mattermost-plugin-rssfeed)"
 }
@@ -43,7 +44,7 @@ func httpRefusedError() error {
 // both for the feed URL itself and for every redirect target, so that an https URL cannot
 // lead to an unencrypted feed. Subscriptions that were registered over http stop being
 // read while http is refused.
-func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Feed, error) {
+func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool, userAgent string) (*gofeed.Feed, error) {
 	if !allowHTTP {
 		if u, err := url.Parse(feedURL); err == nil && u.Scheme == "http" {
 			return nil, httpRefusedError()
@@ -54,7 +55,7 @@ func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool) (*gofeed.Fee
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent())
+	req.Header.Set("User-Agent", userAgent)
 
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -399,7 +400,7 @@ var ogImageRetryDelay = time.Second
 // and site icons before the article's picture. The client parameter lets tests fetch local pages;
 // the production client refuses local addresses (see ogImageClient). If the article page cannot
 // be read, the item's own image is still tried and the error is returned for logging.
-func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *http.Client) (string, error) {
+func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *http.Client, userAgent string) (string, error) {
 	if image := thumbnailURL(item, feedURL); image != "" {
 		return image, nil
 	}
@@ -407,7 +408,7 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *h
 	if item.Link != "" {
 		fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 		defer cancel()
-		image, err := fetchOGImageFrom(fetchCtx, item.Link, client)
+		image, err := fetchOGImageFrom(fetchCtx, item.Link, client, userAgent)
 		if err != nil {
 			fetchErr = err
 		} else if image != "" {
@@ -422,7 +423,7 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *h
 
 // postImageAndIcon selects the post image and favicon, using one article-page request for both
 // OGP image and favicon metadata. The root favicon URL is used when the article declares no icon.
-func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink string, allowHTTP bool, client *http.Client) (string, string, error) {
+func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink string, allowHTTP bool, client *http.Client, userAgent string) (string, string, error) {
 	image := thumbnailURL(item, feedURL)
 	icon := feedIconURL(feedLink, allowHTTP)
 	var pageErr error
@@ -430,7 +431,7 @@ func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink 
 		pageURL, parseErr := url.Parse(item.Link)
 		if parseErr == nil && isAllowedHTTPURL(pageURL, allowHTTP) {
 			fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-			pageImage, pageIcon, err := fetchArticleMetadataFrom(fetchCtx, item.Link, client, allowHTTP)
+			pageImage, pageIcon, err := fetchArticleMetadataFrom(fetchCtx, item.Link, client, allowHTTP, userAgent)
 			cancel()
 			if err != nil {
 				pageErr = err
@@ -453,7 +454,7 @@ func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
 // first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx is
 // fetched again after ogImageRetryDelay; every other failure is returned as an error.
-func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) (string, error) {
+func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, userAgent string) (string, error) {
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
 		if attempt > 1 {
@@ -463,7 +464,7 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) 
 			case <-time.After(ogImageRetryDelay):
 			}
 		}
-		image, retry, err := fetchOGImageOnce(ctx, pageURL, client)
+		image, retry, err := fetchOGImageOnce(ctx, pageURL, client, userAgent)
 		if err == nil {
 			return image, nil
 		}
@@ -475,7 +476,7 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client) 
 	return "", lastErr
 }
 
-func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool) (string, string, error) {
+func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool, userAgent string) (string, string, error) {
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
 		if attempt > 1 {
@@ -485,7 +486,7 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 			case <-time.After(ogImageRetryDelay):
 			}
 		}
-		image, icon, retry, err := fetchArticleMetadataOnce(ctx, pageURL, client, allowHTTP)
+		image, icon, retry, err := fetchArticleMetadataOnce(ctx, pageURL, client, allowHTTP, userAgent)
 		if err == nil {
 			return image, icon, nil
 		}
@@ -500,12 +501,12 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 // fetchOGImageOnce reads the article page once and returns the URL of its first og:image meta
 // tag, or "" when the page has none. The bool reports whether the failure was a 429 or a 5xx,
 // which passes after a moment and is worth fetching again.
-func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client) (image string, retry bool, err error) {
-	image, _, retry, err = fetchArticleMetadataOnce(ctx, pageURL, client, true)
+func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client, userAgent string) (image string, retry bool, err error) {
+	image, _, retry, err = fetchArticleMetadataOnce(ctx, pageURL, client, true, userAgent)
 	return image, retry, err
 }
 
-func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool) (image, icon string, retry bool, err error) {
+func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool, userAgent string) (image, icon string, retry bool, err error) {
 	parsedURL, parseErr := url.Parse(pageURL)
 	if parseErr != nil || !isAllowedHTTPURL(parsedURL, allowHTTP) {
 		return "", "", false, fmt.Errorf("article page URL uses a disallowed scheme")
@@ -514,7 +515,7 @@ func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.
 	if err != nil {
 		return "", "", false, err
 	}
-	req.Header.Set("User-Agent", userAgent())
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -542,7 +543,7 @@ func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.
 	return image, icon, false, nil
 }
 
-func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Client) (string, error) {
+func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Client, userAgent string) (string, error) {
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
 		if attempt > 1 {
@@ -552,7 +553,7 @@ func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Cl
 			case <-time.After(ogImageRetryDelay):
 			}
 		}
-		date, retry, err := fetchArticleDateHeaderOnce(ctx, pageURL, client)
+		date, retry, err := fetchArticleDateHeaderOnce(ctx, pageURL, client, userAgent)
 		if err == nil {
 			return date, nil
 		}
@@ -564,12 +565,12 @@ func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Cl
 	return "", lastErr
 }
 
-func fetchArticleDateHeaderOnce(ctx context.Context, pageURL string, client *http.Client) (string, bool, error) {
+func fetchArticleDateHeaderOnce(ctx context.Context, pageURL string, client *http.Client, userAgent string) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return "", false, err
 	}
-	req.Header.Set("User-Agent", userAgent())
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", false, err

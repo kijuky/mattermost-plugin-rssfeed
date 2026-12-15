@@ -265,7 +265,7 @@ func (p *RSSFeedPlugin) readFeed(subscription *Subscription) ([]string, *gofeed.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	newFeed, err := fetchFeed(ctx, subscription.URL, p.getConfiguration().AllowHTTP)
+	newFeed, err := fetchFeed(ctx, subscription.URL, p.getConfiguration().AllowHTTP, p.getConfiguration().fetchUserAgent())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read feed %s: %w", subscription.URL, err)
 	}
@@ -297,7 +297,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
 	// An article page that cannot be read is logged with what the page answered.
 	client := ogImageClientWithHTTP(config.AllowHTTP)
-	image, authorIcon, err := postImageAndIcon(ctx, feedItem, feedURL, feed.Link, config.AllowHTTP, client)
+	image, authorIcon, err := postImageAndIcon(ctx, feedItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent())
 	if err != nil {
 		p.API.LogWarn("failed to fetch metadata from an article page",
 			"url", feedItem.Link,
@@ -307,7 +307,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	articleURL, articleURLErr := url.Parse(feedItem.Link)
 	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
 		dateCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-		responseDate, dateErr := fetchArticleDateHeader(dateCtx, feedItem.Link, client)
+		responseDate, dateErr := fetchArticleDateHeader(dateCtx, feedItem.Link, client, config.fetchUserAgent())
 		cancel()
 		if dateErr != nil {
 			p.API.LogWarn("failed to fetch the Date header of an article page",
