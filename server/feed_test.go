@@ -279,6 +279,31 @@ func TestUpgradeHTTPToHTTPS(t *testing.T) {
 	}
 }
 
+func TestArticleLink(t *testing.T) {
+	cases := []struct {
+		name      string
+		feedURL   string
+		link      string
+		allowHTTP bool
+		want      string
+	}{
+		{"relative path resolved against the feed", "https://www.mod.go.jp/rss/news.rdf", "/j/press/news/a.html", false, "https://www.mod.go.jp/j/press/news/a.html"},
+		{"relative path of a nested feed", "https://example.com/rss/top.rdf", "../news/a.html", false, "https://example.com/news/a.html"},
+		{"protocol-relative link takes the feed scheme", "https://example.com/feed.xml", "//cdn.example.com/a.html", false, "https://cdn.example.com/a.html"},
+		{"relative http link upgraded to https", "http://example.com/feed.xml", "/a.html", false, "https://example.com/a.html"},
+		{"absolute https link unchanged", "https://example.com/feed.xml", "https://other.example.com/a.html", false, "https://other.example.com/a.html"},
+		{"absolute http link upgraded when http is off", "https://example.com/feed.xml", "http://example.com/a.html", false, "https://example.com/a.html"},
+		{"absolute http link kept when http is allowed", "https://example.com/feed.xml", "http://example.com/a.html", true, "http://example.com/a.html"},
+		{"empty link kept", "https://example.com/feed.xml", "", false, ""},
+		{"relative link without a feed URL kept as-is", "", "/a.html", false, "/a.html"},
+	}
+	for _, tc := range cases {
+		if got := articleLink(tc.feedURL, tc.link, tc.allowHTTP); got != tc.want {
+			t.Errorf("%s: articleLink(%q, %q, %v) = %q, want %q", tc.name, tc.feedURL, tc.link, tc.allowHTTP, got, tc.want)
+		}
+	}
+}
+
 func TestBodyImageURL(t *testing.T) {
 	// The image may live in the content or in the description, and may be a path on the
 	// feed's own site; Mattermost cannot tell where such a path lives, so it must come out

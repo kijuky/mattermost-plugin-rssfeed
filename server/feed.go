@@ -231,6 +231,19 @@ func upgradeHTTPToHTTPS(link string, allowHTTP bool) string {
 	return u.String()
 }
 
+// articleLink prepares an item's link for posting and for the article page fetch. A feed may
+// link to its articles with a path relative to the feed, which is neither postable as a link
+// nor fetchable (it parses without a scheme, so the https-only gate refuses it). The link is
+// therefore made absolute against the feed URL, and then upgraded to https when http is not
+// allowed (see upgradeHTTPToHTTPS). An absolute link only goes through the scheme upgrade, so
+// its form is unchanged otherwise.
+func articleLink(feedURL, link string, allowHTTP bool) string {
+	if link == "" {
+		return link
+	}
+	return upgradeHTTPToHTTPS(absoluteURL(feedURL, link), allowHTTP)
+}
+
 // itemDate returns the item's publication date and time. The response Date header is used when
 // the feed only gives a date or gives no publication date.
 func itemDate(item *gofeed.Item) string {
