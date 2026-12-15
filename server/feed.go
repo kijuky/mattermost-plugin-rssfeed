@@ -404,13 +404,22 @@ const maxOGImageBody = 1 << 20
 const ogImageTimeout = 10 * time.Second
 
 // ogImageAttempts is how many times an article page is fetched when the site answers with 429
-// or 5xx, because those answers usually pass after a moment
-const ogImageAttempts = 3
+// or 5xx, because those answers usually pass after a moment. The pauses between the attempts
+// grow (see ogImageBackoff), so a rate-limit window that lasts a few seconds passes within
+// the attempts instead of ending them all with a 429.
+const ogImageAttempts = 4
 
-// ogImageRetryDelay is the pause before an attempt that follows a 429 or 5xx. The pause ends
-// with the context as well, so it stays inside the ogImageTimeout that bounds the whole fetch.
-// A var so that tests can shorten it.
+// ogImageRetryDelay is the pause before the first retry of an attempt that answered 429 or
+// 5xx; later retries wait longer (see ogImageBackoff). The pause ends with the context as
+// well, so it stays inside the ogImageTimeout that bounds the whole fetch. A var so that
+// tests can shorten it.
 var ogImageRetryDelay = time.Second
+
+// ogImageBackoff is the pause before the retry that follows attempt, where attempt counts
+// from 1 for the first try. The pause doubles with every retry: 1s, 2s, 4s by default.
+func ogImageBackoff(attempt int) time.Duration {
+	return ogImageRetryDelay << uint(attempt-1)
+}
 
 // postImage returns the one image to show at the end of a post, or "" when no image is
 // available. It checks the feed's thumbnail first, then the article page's og:image, then the
@@ -471,7 +480,8 @@ func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink 
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
 // first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx is
-// fetched again after ogImageRetryDelay; every other failure is returned as an error.
+// fetched again after a growing pause (see ogImageBackoff); every other failure is returned
+// as an error.
 func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, userAgent string) (string, error) {
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
@@ -479,7 +489,7 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, 
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(ogImageRetryDelay):
+			case <-time.After(ogImageBackoff(attempt)):
 			}
 		}
 		image, retry, err := fetchOGImageOnce(ctx, pageURL, client, userAgent)
@@ -501,7 +511,7 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 			select {
 			case <-ctx.Done():
 				return "", "", ctx.Err()
-			case <-time.After(ogImageRetryDelay):
+			case <-time.After(ogImageBackoff(attempt)):
 			}
 		}
 		image, icon, retry, err := fetchArticleMetadataOnce(ctx, pageURL, client, allowHTTP, userAgent)
@@ -568,7 +578,7 @@ func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Cl
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(ogImageRetryDelay):
+			case <-time.After(ogImageBackoff(attempt)):
 			}
 		}
 		date, retry, err := fetchArticleDateHeaderOnce(ctx, pageURL, client, userAgent)

@@ -415,6 +415,46 @@ func TestFetchOGImageGivesUpAfterAttempts(t *testing.T) {
 	}
 }
 
+func TestOgImageBackoffDoubles(t *testing.T) {
+	shortRetryDelay(t)
+
+	for attempt, want := range []time.Duration{ogImageRetryDelay, 2 * ogImageRetryDelay, 4 * ogImageRetryDelay, 8 * ogImageRetryDelay} {
+		if got := ogImageBackoff(attempt + 1); got != want {
+			t.Errorf("ogImageBackoff(%d) = %s, want %s", attempt+1, got, want)
+		}
+	}
+}
+
+// TestFetchOGImageWaitsLongerBetweenRetries checks that the pauses actually grow, because a
+// rate-limit window that is longer than the first pause must outlast the early retries.
+func TestFetchOGImageWaitsLongerBetweenRetries(t *testing.T) {
+	old := ogImageRetryDelay
+	ogImageRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { ogImageRetryDelay = old })
+
+	var hits int
+	var stamps []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		stamps = append(stamps, time.Now())
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	if _, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient, userAgent()); err == nil {
+		t.Fatal("expected an error from the server failures")
+	}
+	if hits != ogImageAttempts {
+		t.Fatalf("hits = %d, want %d", hits, ogImageAttempts)
+	}
+	for i := 2; i < len(stamps); i++ {
+		// The gap before attempt i+1 holds the pause ogImageBackoff(i) plus the failed request.
+		if gap := stamps[i].Sub(stamps[i-1]); gap < ogImageBackoff(i) {
+			t.Errorf("gap before attempt %d = %s, want at least %s", i+1, gap, ogImageBackoff(i))
+		}
+	}
+}
+
 func TestFetchOGImageDoesNotRetryOtherStatuses(t *testing.T) {
 	shortRetryDelay(t)
 
