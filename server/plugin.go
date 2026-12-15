@@ -286,6 +286,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if config.translateEnabled() && needsTranslation(feed.Language, config.TranslateTarget) {
 		title, body = p.translateItem(ctx, feed, title, body)
 	}
+	// The title is cut after translation, so the posted title never grows past the
+	// setting no matter what language the translation comes back in.
+	title = postTitle(title, config.maxTitleLength())
 
 	text, err := postText(body, config.maxTextLength())
 	if err != nil {
