@@ -726,12 +726,21 @@ func absoluteURL(pageURL, image string) string {
 	return base.ResolveReference(ref).String()
 }
 
+// excerptMarker matches the "read more" marker a site appends to an excerpt when the feed
+// carries only part of the article. WordPress ends an excerpt with the excerpt_more filter,
+// whose default is " [&hellip;]", and sites write the same marker as the numeric entity
+// &#8230;. postText removes it after removeNonTextContent, which decodes HTML entities, so
+// by the time the marker is dropped it always reads as the bracketed ellipsis […].
+var excerptMarker = regexp.MustCompile(`\s*\[…\]\s*$`)
+
 // postText turns the HTML of an item into text for the post. Non-text media is removed so the
-// post has only one image, shown separately at the end. Text that fits keeps its formatting as
-// Markdown; longer text is cut as plain text so the cut never leaves broken formatting. A max of
-// 0 or less keeps the whole text.
+// post has only one image, shown separately at the end, and the read-more marker and the
+// whitespace around what was removed are trimmed after that removal, so a summary that held
+// nothing but media becomes empty text. Text that fits keeps its formatting as Markdown;
+// longer text is cut as plain text so the cut never leaves broken formatting. A max of 0 or
+// less keeps the whole text.
 func postText(body string, max int) (text string, err error) {
-	body = removeNonTextContent(body)
+	body = strings.TrimSpace(excerptMarker.ReplaceAllString(removeNonTextContent(body), ""))
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
 		text, err = html2md.ConvertString(body)
