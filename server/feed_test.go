@@ -637,6 +637,25 @@ func TestTruncateText(t *testing.T) {
 	}
 }
 
+func TestPostTitle(t *testing.T) {
+	long := strings.Repeat("た", 40)
+	if got := postTitle("短いタイトル", 30); got != "短いタイトル" {
+		t.Errorf("a title that fits should be kept, got %q", got)
+	}
+	if got := postTitle(long, 30); got != strings.Repeat("た", 30)+"…" {
+		t.Errorf("a long title should be cut with an ellipsis, got %q", got)
+	}
+	if got := postTitle("once upon a time and more", 14); got != "once upon a…" {
+		t.Errorf("a cut should fall at a word boundary, got %q", got)
+	}
+	if got := postTitle(long, 0); got != long {
+		t.Errorf("a max of 0 should keep the whole title, got %q", got)
+	}
+	if got := postTitle(long, -1); got != long {
+		t.Errorf("a negative max should keep the whole title, got %q", got)
+	}
+}
+
 func TestPostText(t *testing.T) {
 	cases := []struct {
 		name string
@@ -681,6 +700,26 @@ func TestMaxTextLength(t *testing.T) {
 			t.Fatalf("%s: %v", source, err)
 		}
 		if got := c.maxTextLength(); got != want {
+			t.Errorf("%s: got %d, want %d", source, got, want)
+		}
+	}
+}
+
+func TestMaxTitleLength(t *testing.T) {
+	cases := map[string]int{
+		`{}`:                        defaultMaxTitleLength,
+		`{"MaxTitleLength": null}`:  defaultMaxTitleLength,
+		`{"MaxTitleLength": ""}`:    defaultMaxTitleLength,
+		`{"MaxTitleLength": 50}`:    50,
+		`{"MaxTitleLength": "200"}`: 200,
+		`{"MaxTitleLength": 0}`:     0,
+	}
+	for source, want := range cases {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if got := c.maxTitleLength(); got != want {
 			t.Errorf("%s: got %d, want %d", source, got, want)
 		}
 	}

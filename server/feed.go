@@ -739,6 +739,16 @@ func postText(body string, max int) (text string, err error) {
 	return escapeMarkdown(truncateText(plain, max)), nil
 }
 
+// postTitle shortens a title to max characters, cutting it at a word boundary and marking the
+// cut with an ellipsis, the same way the body is cut (see truncateText). A max of 0 or less
+// keeps the whole title.
+func postTitle(title string, max int) string {
+	if max <= 0 {
+		return title
+	}
+	return truncateText(title, max)
+}
+
 // removeNonTextContent strips media elements from the item text before Markdown conversion.
 // This keeps images, video players, and embedded content out of the summary; postImage selects
 // one image URL for the attachment instead.
