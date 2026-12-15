@@ -299,11 +299,12 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// Current Mattermost Mobile clients translate ImageURL into an image block when
 	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
 	// An article page that cannot be read is logged with what the page answered.
-	// A feed may link to its article over http even though the site serves https. The
-	// posted link and the article fetch both use the https form, while the item itself
-	// keeps its original link so the seen key (itemKey) is unchanged.
+	// A feed may link to its article over http even though the site serves https, and some
+	// feeds (for example the Ministry of Defense) link with a path relative to the feed.
+	// The posted link and the article fetch both use the absolute https form, while the
+	// item itself keeps its original link so the seen key (itemKey) is unchanged.
 	fetchItem := *feedItem
-	fetchItem.Link = upgradeHTTPToHTTPS(feedItem.Link, config.AllowHTTP)
+	fetchItem.Link = articleLink(feedURL, feedItem.Link, config.AllowHTTP)
 	client := ogImageClientWithHTTP(config.AllowHTTP)
 	image, authorIcon, err := postImageAndIcon(ctx, &fetchItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent())
 	if err != nil {
