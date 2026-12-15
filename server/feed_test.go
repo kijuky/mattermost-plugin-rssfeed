@@ -795,6 +795,28 @@ func TestPostTitle(t *testing.T) {
 	}
 }
 
+func TestEncodeAttachmentText(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"brackets that break link syntax", "学校ある!(生徒)][画像]テスト", "学校ある!(生徒)&#93;&#91;画像&#93;テスト"},
+		{"ampersand", "A&B", "A&#38;B"},
+		{"emphasis characters", "*太字*_斜体_`コード`~取り消し~", "&#42;太字&#42;&#95;斜体&#95;&#96;コード&#96;&#126;取り消し&#126;"},
+		{"angle brackets and backslash", `<a href="x">\`, "&#60;a href=\"x\"&#62;&#92;"},
+		{"plain text is kept", "のっぺらぼうの王子様", "のっぺらぼうの王子様"},
+		{"digits and spaces are kept", "第1回 2026-12-15", "第1回 2026-12-15"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := encodeAttachmentText(c.text); got != c.want {
+				t.Errorf("encodeAttachmentText(%q) = %q, want %q", c.text, got, c.want)
+			}
+		})
+	}
+}
+
 func TestPostText(t *testing.T) {
 	cases := []struct {
 		name string

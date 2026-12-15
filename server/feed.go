@@ -930,6 +930,32 @@ func escapeMarkdown(text string) string {
 	return b.String()
 }
 
+// attachmentEntities は Markdown が記法として読む文字を HTML 数値エンティティにする。
+// attachment の title と author name は Mattermost Mobile がエスケープせず Markdown に
+// 組み立てるため、角かっこなどの文字があるとリンク表記が壊れて生表記になる。Web
+// クライアントは attachment のこれらのフィールドのエンティティをデコードして表示し、
+// Mobile の Markdown パーサーも描画時にデコードするため、どちらのクライアントでも元の
+// 文字に見える。
+var attachmentEntities = strings.NewReplacer(
+	`\`, `&#92;`,
+	`&`, `&#38;`,
+	`<`, `&#60;`,
+	`>`, `&#62;`,
+	`[`, `&#91;`,
+	`]`, `&#93;`,
+	`*`, `&#42;`,
+	`_`, `&#95;`,
+	"`", `&#96;`,
+	`~`, `&#126;`,
+)
+
+// encodeAttachmentText attachment のフィールドを、クライアントが Markdown として読んでも
+// そのまま見える形にする。Post.Message の escapeMarkdown と違いバックスラッシュを使わない
+// のは、title はリンク先のあるクライアントではプレーンテキストとして描画されるため。
+func encodeAttachmentText(text string) string {
+	return attachmentEntities.Replace(text)
+}
+
 // itemBody returns the summary of the item (description in RSS, summary in Atom), or its full
 // content when it has no summary. A summary that only repeats the title gives way to the full
 // content when that says more than the title does, and comes back empty when both only repeat

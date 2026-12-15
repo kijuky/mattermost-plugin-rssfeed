@@ -333,11 +333,11 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		Props: map[string]interface{}{
 			"attachments": []*model.MessageAttachment{
 				{
-					Title:      title,
+					Title:      encodeAttachmentText(title),
 					TitleLink:  fetchItem.Link,
 					Text:       text,
 					Timestamp:  feedItem.Published,
-					AuthorName: feed.Title,
+					AuthorName: encodeAttachmentText(feed.Title),
 					AuthorLink: feed.Link,
 					AuthorIcon: authorIcon,
 					ImageURL:   image,
