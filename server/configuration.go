@@ -28,6 +28,7 @@ type configuration struct {
 	MaxTextLength  optionalInt
 	MaxTitleLength optionalInt
 	AllowHTTP      bool
+	UserAgent      string
 
 	TranslateEndpoint string
 	TranslateAPIKey   string
@@ -44,6 +45,17 @@ const defaultMaxTitleLength = 30
 // language and an endpoint
 func (c *configuration) translateEnabled() bool {
 	return strings.TrimSpace(c.TranslateTarget) != "" && strings.TrimSpace(c.TranslateEndpoint) != ""
+}
+
+// fetchUserAgent returns the User-Agent header for every outbound request the plugin makes
+// (feeds and article pages): the override set in the System Console when one is set,
+// and the plugin's own identifier otherwise. Some sites answer the plugin's identifier with
+// a 403, so the override lets an administrator send a different User-Agent instead.
+func (c *configuration) fetchUserAgent() string {
+	if userAgent := strings.TrimSpace(c.UserAgent); userAgent != "" {
+		return userAgent
+	}
+	return userAgent()
 }
 
 // maxTextLength returns how many characters of an item's text to post; 0 or less means all of it

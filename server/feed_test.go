@@ -196,7 +196,7 @@ func TestFetchArticleDateHeader(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := fetchArticleDateHeader(context.Background(), server.URL, server.Client())
+	got, err := fetchArticleDateHeader(context.Background(), server.URL, server.Client(), userAgent())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestFetchOGImage(t *testing.T) {
 	for path, tc := range cases {
 		// The test server listens on a loopback address, which the og:image client refuses,
 		// so the extraction is tested through fetchOGImageFrom with a plain client.
-		got, err := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient)
+		got, err := fetchOGImageFrom(context.Background(), server.URL+path, http.DefaultClient, userAgent())
 		if got != tc.image {
 			t.Errorf("%s: got image %q, want %q", path, got, tc.image)
 		}
@@ -363,7 +363,7 @@ func TestFetchOGImageRetriesRateLimits(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient)
+	got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient, userAgent())
 	if err != nil {
 		t.Fatalf("fetchOGImageFrom failed: %s", err)
 	}
@@ -385,7 +385,7 @@ func TestFetchOGImageGivesUpAfterAttempts(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient); err == nil {
+	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient, userAgent()); err == nil {
 		t.Errorf("expected an error from the server failures, got image %q", got)
 	}
 	if hits != ogImageAttempts {
@@ -403,7 +403,7 @@ func TestFetchOGImageDoesNotRetryOtherStatuses(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient); err == nil {
+	if got, err := fetchOGImageFrom(context.Background(), server.URL, http.DefaultClient, userAgent()); err == nil {
 		t.Errorf("expected an error, got image %q", got)
 	}
 	if hits != 1 {
@@ -425,7 +425,7 @@ func TestFetchOGImageStopsRetryingWhenContextEnds(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	if _, err := fetchOGImageFrom(ctx, server.URL, http.DefaultClient); err == nil {
+	if _, err := fetchOGImageFrom(ctx, server.URL, http.DefaultClient, userAgent()); err == nil {
 		t.Error("expected the cancelled fetch to fail, got no error")
 	}
 	if elapsed := time.Since(start); elapsed >= ogImageRetryDelay {
@@ -455,7 +455,7 @@ func TestPostImageRefusesInternalAddresses(t *testing.T) {
 	// The item's link points at a loopback address, the way an item's link could point into
 	// the server's own network. The guarded client must refuse to connect to it.
 	item := &gofeed.Item{Link: server.URL}
-	got, err := postImage(context.Background(), item, "https://example.com/feed.xml", ogImageClient())
+	got, err := postImage(context.Background(), item, "https://example.com/feed.xml", ogImageClient(), userAgent())
 	if got != "" {
 		t.Errorf("postImage = %q, want no image from an internal address", got)
 	}
@@ -533,7 +533,7 @@ func TestPostImage(t *testing.T) {
 	}
 	for _, c := range cases {
 		articleHits = 0
-		got, err := postImage(context.Background(), c.item, feedURL, http.DefaultClient)
+		got, err := postImage(context.Background(), c.item, feedURL, http.DefaultClient, userAgent())
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: error = %v, wantErr %t", c.name, err, c.wantErr)
 		}
@@ -549,7 +549,7 @@ func TestPostImage(t *testing.T) {
 	noLink := parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><description>Text</description></item>
 </channel></rss>`).Items[0]
-	got, err := postImage(context.Background(), noLink, feedURL, http.DefaultClient)
+	got, err := postImage(context.Background(), noLink, feedURL, http.DefaultClient, userAgent())
 	if got != "" {
 		t.Errorf("expected no image without a link, got %q", got)
 	}
@@ -740,7 +740,7 @@ func TestFetchFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true, userAgent())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,9 +752,62 @@ func TestFetchFeed(t *testing.T) {
 	}
 
 	for _, path := range []string{"/html", "/missing"} {
-		if _, err := fetchFeed(context.Background(), server.URL+path, true); err == nil {
+		if _, err := fetchFeed(context.Background(), server.URL+path, true, userAgent()); err == nil {
 			t.Errorf("expected an error for %s", path)
 		}
+	}
+}
+
+func TestFetchUserAgent(t *testing.T) {
+	cases := map[string]string{
+		"":                userAgent(),
+		"   ":             userAgent(),
+		"test-agent/1.0":  "test-agent/1.0",
+		"  Mozilla/5.0  ": "Mozilla/5.0",
+	}
+	for source, want := range cases {
+		c := &configuration{UserAgent: source}
+		if got := c.fetchUserAgent(); got != want {
+			t.Errorf("%q: got %q, want %q", source, got, want)
+		}
+	}
+}
+
+// TestFetchUserAgentOverride checks that the UserAgent setting replaces the plugin's own
+// identifier in the requests it makes, which is what a site that refuses the identifier
+// needs in order to answer the plugin at all.
+func TestFetchUserAgentOverride(t *testing.T) {
+	var gotFeedAgent, gotPageAgent string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feed":
+			gotFeedAgent = r.Header.Get("User-Agent")
+			w.Write([]byte(rss1Feed))
+		case "/article":
+			gotPageAgent = r.Header.Get("User-Agent")
+			w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	config := &configuration{UserAgent: "test-agent/1.0"}
+	if _, err := fetchFeed(context.Background(), server.URL+"/feed", true, config.fetchUserAgent()); err != nil {
+		t.Fatal(err)
+	}
+	if gotFeedAgent != "test-agent/1.0" {
+		t.Errorf("feed User-Agent = %q, want %q", gotFeedAgent, "test-agent/1.0")
+	}
+
+	// The test server listens on a loopback address, which the production article-page
+	// client refuses, so the page is fetched with a plain client, the way the extraction
+	// tests do it.
+	if _, _, err := fetchArticleMetadataFrom(context.Background(), server.URL+"/article", http.DefaultClient, true, config.fetchUserAgent()); err != nil {
+		t.Fatal(err)
+	}
+	if gotPageAgent != "test-agent/1.0" {
+		t.Errorf("article page User-Agent = %q, want %q", gotPageAgent, "test-agent/1.0")
 	}
 }
 
@@ -767,14 +820,14 @@ func TestFetchFeedRefusesHTTP(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := fetchFeed(context.Background(), server.URL+"/feed", false); err == nil {
+	if _, err := fetchFeed(context.Background(), server.URL+"/feed", false, userAgent()); err == nil {
 		t.Error("expected an error when the feed URL is http and http is not allowed")
 	}
 	if hits != 0 {
 		t.Errorf("expected no request to the http feed, got %d", hits)
 	}
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true)
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true, userAgent())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,14 +854,14 @@ func TestFetchFeedRedirectsToHTTP(t *testing.T) {
 
 	// The redirect target is the plain http test server, so an https URL cannot show it;
 	// what matters is that the client refuses to follow a redirect to http.
-	if _, err := fetchFeed(context.Background(), server.URL+"/redirect", false); err == nil {
+	if _, err := fetchFeed(context.Background(), server.URL+"/redirect", false, userAgent()); err == nil {
 		t.Error("expected an error when a feed redirects to http and http is not allowed")
 	}
 	if feedHits != 0 {
 		t.Errorf("expected no request to the http target, got %d", feedHits)
 	}
 
-	feed, err := fetchFeed(context.Background(), server.URL+"/redirect", true)
+	feed, err := fetchFeed(context.Background(), server.URL+"/redirect", true, userAgent())
 	if err != nil {
 		t.Fatal(err)
 	}

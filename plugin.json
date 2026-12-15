@@ -43,6 +43,12 @@
                 "help_text": "http feeds are read without encryption, so both feed registration and the periodic feed checks refuse http:// URLs by default. Check this box to accept http feeds. Defaults to off."
             },
             {
+                "key": "UserAgent",
+                "display_name": "User-Agent for feed fetches",
+                "type": "text",
+                "help_text": "The User-Agent header the plugin sends when it reads feeds and article pages. Some sites answer the plugin's own identifier with a 403; set a different value, such as a browser's User-Agent, there if a feed is refused. Leave empty to send the plugin's own identifier."
+            },
+            {
                 "key": "TranslateTarget",
                 "display_name": "Target language for translated posts",
                 "type": "text",
