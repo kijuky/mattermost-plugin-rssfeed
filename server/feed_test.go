@@ -354,6 +354,7 @@ func TestBodyImageURL(t *testing.T) {
 }
 
 func TestFetchOGImage(t *testing.T) {
+	shortRetryDelay(t)
 	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUserAgent = r.Header.Get("User-Agent")
@@ -436,6 +437,45 @@ func TestArticleMetadataInPage(t *testing.T) {
 	image, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
 	if err != nil || image != "https://example.com/og.png" {
 		t.Errorf("body cut short after the image: image %q, error %v; want the image and no error", image, err)
+	}
+}
+
+// A body cut short before the metadata is retried like a 429 or a 5xx, and whatever the page
+// carried before the cut (here the icon) is kept instead of falling back to the feed's own.
+func TestPostImageAndIconKeepsIconWhenBodyCutShort(t *testing.T) {
+	shortRetryDelay(t)
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server does not support hijacking")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack failed: %s", err)
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n" +
+			`<html><head><link rel="icon" href="/icon.png">`))
+		conn.Close()
+	}))
+	defer server.Close()
+
+	item := &gofeed.Item{Link: server.URL + "/article"}
+	image, icon, err := postImageAndIcon(context.Background(), item, "https://example.com/feed.xml", "https://example.com/feed.xml", true, http.DefaultClient, userAgent())
+	if err == nil {
+		t.Error("a body cut short before the metadata: want an error, got none")
+	}
+	if image != "" {
+		t.Errorf("image = %q, want none", image)
+	}
+	if icon != server.URL+"/icon.png" {
+		t.Errorf("icon = %q, want the icon read before the cut", icon)
+	}
+	if hits != ogImageAttempts {
+		t.Errorf("hits = %d, want %d retries of the cut body", hits, ogImageAttempts)
 	}
 }
 

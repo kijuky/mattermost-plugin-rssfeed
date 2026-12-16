@@ -312,12 +312,11 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		p.API.LogWarn("failed to fetch metadata from an article page",
 			"url", fetchItem.Link,
 			"error", err.Error())
-	} else if image == "" {
-		// Neither the feed, the article page, nor the item body carried an image.
-		p.API.LogWarn("posted an item without an image",
-			"url", fetchItem.Link,
-			"feed", feedURL)
 	}
+	// Neither the feed, the article page, nor the item body carried an image. Many feeds
+	// carry no images at all, so this is informational, logged after the post succeeds
+	// so the log never claims a post that was not made.
+	postedWithoutImage := err == nil && image == ""
 	footer := itemDate(feedItem)
 	articleURL, articleURLErr := url.Parse(fetchItem.Link)
 	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
@@ -356,6 +355,11 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if _, err := p.API.CreatePost(post); err != nil {
 		p.API.LogError(err.Error())
 		return err
+	}
+	if postedWithoutImage {
+		p.API.LogInfo("posted an item without an image",
+			"url", fetchItem.Link,
+			"feed", feedURL)
 	}
 
 	return nil
