@@ -527,7 +527,7 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 		if attempt > 1 {
 			select {
 			case <-ctx.Done():
-				return "", "", ctx.Err()
+				return "", lastIcon, ctx.Err()
 			case <-time.After(ogImageBackoff(attempt)):
 			}
 		}
@@ -536,9 +536,13 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 			return image, icon, nil
 		}
 		lastErr = err
-		lastIcon = icon
+		// A later attempt that fails before reading any icon must not drop the one
+		// an earlier attempt found.
+		if icon != "" {
+			lastIcon = icon
+		}
 		if !retry {
-			return "", icon, err
+			return "", lastIcon, err
 		}
 	}
 	return "", lastIcon, lastErr

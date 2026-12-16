@@ -479,6 +479,43 @@ func TestPostImageAndIconKeepsIconWhenBodyCutShort(t *testing.T) {
 	}
 }
 
+// An attempt cut short before the deadline keeps its icon: the pause before the next attempt
+// ends with the context, and the deadline must not drop the icon read so far.
+func TestFetchArticleMetadataKeepsIconWhenContextEnds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server does not support hijacking")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack failed: %s", err)
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n" +
+			`<html><head><link rel="icon" href="/icon.png">`))
+		conn.Close()
+	}))
+	defer server.Close()
+
+	// The retry delay is left at its default here: the first attempt reads the icon and
+	// fails, and the pause before the second attempt must end with the context.
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	image, icon, err := fetchArticleMetadataFrom(ctx, server.URL+"/article", http.DefaultClient, true, userAgent())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want the deadline", err)
+	}
+	if image != "" {
+		t.Errorf("image = %q, want none", image)
+	}
+	if icon != server.URL+"/icon.png" {
+		t.Errorf("icon = %q, want the icon read before the deadline", icon)
+	}
+}
+
 func TestFetchOGImageRetriesRateLimits(t *testing.T) {
 	shortRetryDelay(t)
 
