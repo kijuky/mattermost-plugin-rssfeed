@@ -998,6 +998,8 @@ func TestPostText(t *testing.T) {
 		// reference, and so are & and \ (which it keeps visible before a letter).
 		{"cut writes < as a character reference", "&lt;4396&gt; システムサポ 1421 +10 システムサポート", 24, `&#60;4396\> システムサポ 1421 \+10…`},
 		{"cut writes & and backslash as character references", `AT&amp;T &amp;lt; C:\Users and more`, 20, `AT&#38;T &#38;lt; C:&#92;Users…`},
+		{"code marker keeps only the code", "&lt;%%%999Z%%%&gt; テスト商事 500カ -ストップ高", 100, `&lt;999Z&gt; テスト商事 500カ -ストップ高`},
+		{"cut code marker keeps only the code", "&lt;%%%999Z%%%&gt; テスト商事 500カ -ストップ高買い気配", 20, `&#60;999Z\> テスト商事 500カ…`},
 		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
 		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
 		{"fits removes the image but keeps text", `<p>hi<a href="https://example.com/"><img src="https://example.com/a.png" alt="a"></a> there</p>`, 100, "hi there"},
