@@ -994,6 +994,10 @@ func TestPostText(t *testing.T) {
 		{"no limit keeps the link", `<p>see <a href="https://example.com/">the page</a> and more</p>`, 0, "see [the page](https://example.com/) and more"},
 		{"cut drops the link", `<p>see <a href="https://example.com/">the long page</a> and more</p>`, 14, "see the long…"},
 		{"cut escapes markdown", "tag_a tag_b *tag_c* tag_d", 12, `tag\_a tag\_b…`},
+		// The web client keeps a backslash before < visible, so < is written as a character
+		// reference, and so are & and \ (which it keeps visible before a letter).
+		{"cut writes < as a character reference", "&lt;4396&gt; システムサポ 1421 +10 システムサポート", 24, `&#60;4396\> システムサポ 1421 \+10…`},
+		{"cut writes & and backslash as character references", `AT&amp;T &amp;lt; C:\Users and more`, 20, `AT&#38;T &#38;lt; C:&#92;Users…`},
 		{"blocks do not run together", "<p>one</p><p>two three four</p>", 9, "one two…"},
 		{"scripts are not text", "<script>var x</script><p>hello world again</p>", 12, "hello world…"},
 		{"fits removes the image but keeps text", `<p>hi<a href="https://example.com/"><img src="https://example.com/a.png" alt="a"></a> there</p>`, 100, "hi there"},

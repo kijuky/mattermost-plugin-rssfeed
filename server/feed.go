@@ -941,13 +941,29 @@ func truncateText(text string, max int) string {
 	return strings.TrimRightFunc(string(runes[:end]), unicode.IsSpace) + "…"
 }
 
-// markdownSpecial holds the characters that Markdown may read as formatting
-const markdownSpecial = "\\`*_{}[]()#+-.!|<>~"
+// markdownSpecial holds the characters that Markdown may read as formatting and that every
+// client reads back as the character itself after a backslash
+const markdownSpecial = "`*_{}[]()#+-.!|>~"
+
+// markdownEntities holds the characters that are written as character references instead.
+// The web client's Markdown (Mattermost's fork of marked) does not take a backslash before <,
+// or before a backslash followed by a letter or digit, as an escape, so the backslash would
+// stay visible ("\<4396>"). A character reference turns back into the character in every
+// client. & is written as one too, so that text such as "&lt;" shows as it is.
+var markdownEntities = map[rune]string{
+	'\\': "&#92;",
+	'<':  "&#60;",
+	'&':  "&#38;",
+}
 
 // escapeMarkdown makes plain text show as it is when read as Markdown
 func escapeMarkdown(text string) string {
 	var b strings.Builder
 	for _, r := range text {
+		if entity, ok := markdownEntities[r]; ok {
+			b.WriteString(entity)
+			continue
+		}
 		if strings.ContainsRune(markdownSpecial, r) {
 			b.WriteByte('\\')
 		}
