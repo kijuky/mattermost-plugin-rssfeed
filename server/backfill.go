@@ -3,40 +3,38 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-// imageBackfillKey is the KV key of the posts that wait for their image
+// imageBackfillKey は、画像を待つ投稿の列を入れる KV のキー。
 const imageBackfillKey = "image_backfill"
 
-// imageBackfillMaxAge is how long a post waits for its image. A post older than this is
-// left without one: an image added a day late is no longer worth an edit.
+// imageBackfillMaxAge は投稿が画像を待つ長さ。1 日遅れの画像は、投稿を編集してまで足す
+// 値打ちが無い。
 const imageBackfillMaxAge = 24 * time.Hour
 
-// imageBackfillMaxEntries bounds the queue, so a site that never answers again cannot
-// grow it without end. The oldest entries are dropped first.
+// imageBackfillMaxEntries は列の上限。二度と答えないサイトが列を際限なく伸ばさないように。
+// 古いものから捨てる。
 const imageBackfillMaxEntries = 500
 
-// imageBackfillTick is how often the backfill worker looks for a site whose next fetch
-// is due. The pace of each site is set by hostPacer; the tick only bounds the delay.
+// imageBackfillTick は、次の取得の番が来たサイトを探す間隔。サイトごとの間隔は hostPacer が
+// 決め、これは遅れの上限を決めるだけ。
 const imageBackfillTick = 15 * time.Second
 
-// imageBackfill is a post made without an image because its site answered 429, or had
-// to be left alone for a while after one (see hostPacer). The worker fetches the
-// article page later, at the site's slow pace, and adds the image to the post.
+// imageBackfill は、サイトが 429 を返したか、429 の後で休ませていたため（hostPacer）、画像
+// 無しで作った投稿。後でサイトのゆっくりした間隔で記事ページを読み、投稿に画像を足す。
 type imageBackfill struct {
 	PostID string `json:"post_id"`
 	Link   string `json:"link"`
 	Host   string `json:"host"`
-	// Added is when the post was made, in Unix milliseconds
+	// Added は投稿を作った時刻（Unix ミリ秒）
 	Added int64 `json:"added"`
 }
 
-// pruneImageBackfill returns the queue without the entries older than
-// imageBackfillMaxAge and, past imageBackfillMaxEntries, without the oldest ones.
+// pruneImageBackfill は、imageBackfillMaxAge より古いものと、imageBackfillMaxEntries を
+// 超えた古いものを列から除く。
 func pruneImageBackfill(queue []imageBackfill, now time.Time) []imageBackfill {
 	cutoff := now.Add(-imageBackfillMaxAge).UnixMilli()
 	kept := []imageBackfill{}
@@ -51,8 +49,8 @@ func pruneImageBackfill(queue []imageBackfill, now time.Time) []imageBackfill {
 	return kept
 }
 
-// nextImageBackfill returns, for each site, the oldest entry of the queue, oldest site
-// first, so one pass of the worker fetches at most one page from every site.
+// nextImageBackfill は、サイトごとに列の最も古いものを返す。1 回の巡回で、1 つのサイトから
+// 取得するのは 1 ページまで。
 func nextImageBackfill(queue []imageBackfill) []imageBackfill {
 	seen := map[string]bool{}
 	next := []imageBackfill{}
@@ -66,7 +64,7 @@ func nextImageBackfill(queue []imageBackfill) []imageBackfill {
 	return next
 }
 
-// withoutImageBackfill returns the queue without the entry for postID
+// withoutImageBackfill は、postID のものを除いた列を返す。
 func withoutImageBackfill(queue []imageBackfill, postID string) []imageBackfill {
 	kept := []imageBackfill{}
 	for _, entry := range queue {
@@ -77,8 +75,8 @@ func withoutImageBackfill(queue []imageBackfill, postID string) []imageBackfill 
 	return kept
 }
 
-// postWithImage returns a copy of the post whose first attachment shows image, or false
-// when the post has no attachment or already shows an image.
+// postWithImage は、最初の添付に image を出した投稿の複製を返す。添付が無いか、既に画像が
+// あるときは false。
 func postWithImage(post *model.Post, image string) (*model.Post, bool) {
 	attachments := post.Attachments()
 	if len(attachments) == 0 || attachments[0].ImageURL != "" {
@@ -90,7 +88,7 @@ func postWithImage(post *model.Post, image string) (*model.Post, bool) {
 	return updated, true
 }
 
-// loadImageBackfill reads the queue. The caller holds backfillLock.
+// loadImageBackfill は列を読む。呼ぶ側が backfillLock を持つ。
 func (p *RSSFeedPlugin) loadImageBackfill() ([]imageBackfill, error) {
 	value, appErr := p.API.KVGet(imageBackfillKey)
 	if appErr != nil {
@@ -106,7 +104,7 @@ func (p *RSSFeedPlugin) loadImageBackfill() ([]imageBackfill, error) {
 	return queue, nil
 }
 
-// storeImageBackfill writes the queue. The caller holds backfillLock.
+// storeImageBackfill は列を書く。呼ぶ側が backfillLock を持つ。
 func (p *RSSFeedPlugin) storeImageBackfill(queue []imageBackfill) error {
 	value, err := json.Marshal(queue)
 	if err != nil {
@@ -118,7 +116,7 @@ func (p *RSSFeedPlugin) storeImageBackfill(queue []imageBackfill) error {
 	return nil
 }
 
-// queueImageBackfill adds a post to the queue of posts that wait for their image
+// queueImageBackfill は投稿を、画像を待つ列に足す。
 func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
 	p.backfillLock.Lock()
 	defer p.backfillLock.Unlock()
@@ -137,20 +135,22 @@ func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
 		"post_id", entry.PostID)
 }
 
-// runImageBackfill adds the deferred images to their posts until the plugin stops
-func (p *RSSFeedPlugin) runImageBackfill() {
+// runImageBackfill は stop が閉じるまで、後回しにした画像を投稿に足す。
+func (p *RSSFeedPlugin) runImageBackfill(stop <-chan struct{}) {
 	ticker := time.NewTicker(imageBackfillTick)
 	defer ticker.Stop()
-	for range ticker.C {
-		if !p.processHeartBeatFlag {
+	for {
+		select {
+		case <-stop:
 			return
+		case <-ticker.C:
+			p.backfillImages()
 		}
-		p.backfillImages()
 	}
 }
 
-// backfillImages makes one pass over the queue: for every site whose next fetch is due,
-// it reads the article page of the oldest waiting post and adds its image to the post.
+// backfillImages は列を 1 回巡る。次の取得の番が来たサイトごとに、最も古い投稿の記事ページを
+// 読み、画像を投稿に足す。
 func (p *RSSFeedPlugin) backfillImages() {
 	p.backfillLock.Lock()
 	queue, err := p.loadImageBackfill()
@@ -167,33 +167,24 @@ func (p *RSSFeedPlugin) backfillImages() {
 		return
 	}
 
-	config := p.getConfiguration()
-	client := ogImageClientWithHTTP(config.AllowHTTP)
+	fetcher := newArticleFetcher(p.getConfiguration())
 	for _, entry := range nextImageBackfill(queue) {
-		// The queued sites answered 429, possibly before the plugin last started, so
-		// they are fetched at the slow pace even when this run has not seen a 429 yet.
+		// 列にあるサイトは、プラグインの前回の起動の間に 429 を返したかもしれない。今回の
+		// 起動でまだ 429 を見ていなくても、ゆっくり取得する。
 		p.pacer.markLimited(entry.Host)
 		if _, _, ok := p.pacer.reserve(entry.Host, time.Now()); !ok {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), ogImageTimeout)
-		image, _, fetchErr := fetchArticleMetadataAttempts(ctx, entry.Link, client, config.AllowHTTP, config.fetchUserAgent(), 1)
-		cancel()
-		if isTooManyRequests(fetchErr) {
-			p.pacer.tooManyRequests(entry.Host, time.Now())
+		page, fetchErr := fetcher.fetch(context.Background(), entry.Link, 1)
+		if p.pacer.record(entry.Host, fetchErr, time.Now()) {
 			continue
 		}
-		var statusErr *statusError
-		if fetchErr != nil && (!errors.As(fetchErr, &statusErr) || statusErr.code >= 500) {
-			// A network error, a timeout, a body cut short or a 5xx usually passes,
-			// so the entry is tried again on a later pass.
+		if fetchErr != nil && !isPermanentFailure(fetchErr) {
+			// 後の巡回で試し直す
 			continue
 		}
-		if fetchErr == nil {
-			p.pacer.succeeded(entry.Host)
-		}
-		if fetchErr == nil && image != "" {
-			p.addImageToPost(entry, image)
+		if fetchErr == nil && page.image != "" {
+			p.addImageToPost(entry, page.image)
 		} else {
 			p.API.LogInfo("no image found for a post waiting for one",
 				"url", entry.Link,
@@ -203,11 +194,11 @@ func (p *RSSFeedPlugin) backfillImages() {
 	}
 }
 
-// addImageToPost shows image on the post of entry
+// addImageToPost は entry の投稿に image を出す。
 func (p *RSSFeedPlugin) addImageToPost(entry imageBackfill, image string) {
 	post, appErr := p.API.GetPost(entry.PostID)
 	if appErr != nil {
-		// The post was deleted, or cannot be read; there is nothing to add the image to.
+		// 投稿が消されたか読めない。画像を足す先が無い。
 		p.API.LogInfo("cannot read a post waiting for an image",
 			"post_id", entry.PostID,
 			"error", appErr.Error())
@@ -226,7 +217,7 @@ func (p *RSSFeedPlugin) addImageToPost(entry imageBackfill, image string) {
 	p.API.LogInfo("added the image to a post", "url", entry.Link, "post_id", entry.PostID)
 }
 
-// removeImageBackfill takes the entry for postID out of the queue
+// removeImageBackfill は postID のものを列から除く。
 func (p *RSSFeedPlugin) removeImageBackfill(postID string) {
 	p.backfillLock.Lock()
 	defer p.backfillLock.Unlock()
