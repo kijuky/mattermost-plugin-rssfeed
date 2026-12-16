@@ -31,6 +31,14 @@ type RSSFeedPlugin struct {
 	botUserID            string
 	processHeartBeatFlag bool
 
+	// pacer spaces out the article page fetches of each site, for the heartbeat and
+	// the image backfill alike.
+	pacer *hostPacer
+
+	// backfillLock guards the KV queue of posts that wait for their image (see
+	// imageBackfill), which the heartbeat adds to and the backfill worker takes from.
+	backfillLock sync.Mutex
+
 	// configChanged is signalled when the configuration changes, so that
 	// the heartbeat loop can wake up and read the new heartbeat time
 	// instead of waiting for the interval it is sleeping on.
@@ -225,21 +233,8 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 	}
 	sortPending(pending)
 
-	// itemGap is the pause between two article page fetches of the same feed. A site that
-	// rate-limits its article pages answers a burst of requests with a 429, so the fetches
-	// of one feed are spaced out. The pause runs even after the context ends: the seen list
-	// is saved only after the loop, and leaving it early would post the items it already
-	// posted again on the next check.
-	const itemGap = time.Second
-
-	lastFetch := map[*channelFeed]time.Time{}
+	// The article page fetches are spaced out per site by p.pacer inside createBotPost.
 	for _, entry := range pending {
-		if at, ok := lastFetch[entry.feed]; ok {
-			if wait := itemGap - time.Since(at); wait > 0 {
-				time.Sleep(wait)
-			}
-		}
-		lastFetch[entry.feed] = time.Now()
 		if err := p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item); err != nil {
 			continue
 		}
@@ -307,19 +302,48 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	fetchItem := *feedItem
 	fetchItem.Link = articleLink(feedURL, feedItem.Link, config.AllowHTTP)
 	client := ogImageClientWithHTTP(config.AllowHTTP)
-	image, authorIcon, err := postImageAndIcon(ctx, &fetchItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent())
+	// The article page is fetched at the pace its site allows (see hostPacer). A site
+	// that has answered 429 is read once, and when its next fetch is not due yet, not at
+	// all: the post is made at once, and the image is added to it later (see
+	// imageBackfill).
+	host := ""
+	if articleURL, err := url.Parse(fetchItem.Link); err == nil && fetchItem.Link != "" && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
+		host = articleURL.Host
+	}
+	attempts := 0
+	deferred := false
+	if host != "" {
+		wait, limited, ok := p.pacer.reserve(host, time.Now())
+		switch {
+		case !ok:
+			deferred = true
+		case limited:
+			attempts = 1
+		default:
+			attempts = ogImageAttempts
+		}
+		time.Sleep(wait)
+	}
+	image, authorIcon, err := postImageAndIconAttempts(ctx, &fetchItem, feedURL, feed.Link, config.AllowHTTP, client, config.fetchUserAgent(), attempts)
 	if err != nil {
 		p.API.LogWarn("failed to fetch metadata from an article page",
 			"url", fetchItem.Link,
 			"error", err.Error())
 	}
+	if host != "" && attempts > 0 {
+		if isTooManyRequests(err) {
+			p.pacer.tooManyRequests(host, time.Now())
+			deferred = true
+		} else if err == nil {
+			p.pacer.succeeded(host)
+		}
+	}
 	// Neither the feed, the article page, nor the item body carried an image. Many feeds
 	// carry no images at all, so this is informational, logged after the post succeeds
 	// so the log never claims a post that was not made.
-	postedWithoutImage := err == nil && image == ""
+	postedWithoutImage := err == nil && !deferred && image == ""
 	footer := itemDate(feedItem)
-	articleURL, articleURLErr := url.Parse(fetchItem.Link)
-	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
+	if !feedItemHasClock(feedItem) && host != "" && p.reserveFetch(host) {
 		dateCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
 		responseDate, dateErr := fetchArticleDateHeader(dateCtx, fetchItem.Link, client, config.fetchUserAgent())
 		cancel()
@@ -352,9 +376,18 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		},
 	}
 
-	if _, err := p.API.CreatePost(post); err != nil {
-		p.API.LogError(err.Error())
-		return err
+	created, appErr := p.API.CreatePost(post)
+	if appErr != nil {
+		p.API.LogError(appErr.Error())
+		return appErr
+	}
+	if deferred && image == "" {
+		p.queueImageBackfill(imageBackfill{
+			PostID: created.Id,
+			Link:   fetchItem.Link,
+			Host:   host,
+			Added:  created.CreateAt,
+		})
 	}
 	if postedWithoutImage {
 		p.API.LogInfo("posted an item without an image",
@@ -363,6 +396,14 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	}
 
 	return nil
+}
+
+// reserveFetch waits until host may be fetched again and reports true, or reports false at
+// once when the site has answered 429 and its next fetch is not due yet.
+func (p *RSSFeedPlugin) reserveFetch(host string) bool {
+	wait, _, ok := p.pacer.reserve(host, time.Now())
+	time.Sleep(wait)
+	return ok
 }
 
 // translateItem translates the title and the body of an item. A part that fails to translate

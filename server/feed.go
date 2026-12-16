@@ -467,14 +467,21 @@ func postImage(ctx context.Context, item *gofeed.Item, feedURL string, client *h
 // postImageAndIcon selects the post image and favicon, using one article-page request for both
 // OGP image and favicon metadata. The root favicon URL is used when the article declares no icon.
 func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink string, allowHTTP bool, client *http.Client, userAgent string) (string, string, error) {
+	return postImageAndIconAttempts(ctx, item, feedURL, feedLink, allowHTTP, client, userAgent, ogImageAttempts)
+}
+
+// postImageAndIconAttempts is postImageAndIcon that fetches the article page at most attempts
+// times. With attempts 0 the page is not fetched at all, and the image and icon come from the
+// feed alone: the site has asked for fewer requests (see hostPacer).
+func postImageAndIconAttempts(ctx context.Context, item *gofeed.Item, feedURL, feedLink string, allowHTTP bool, client *http.Client, userAgent string, attempts int) (string, string, error) {
 	image := thumbnailURL(item, feedURL)
 	icon := feedIconURL(feedLink, allowHTTP)
 	var pageErr error
-	if item.Link != "" {
+	if item.Link != "" && attempts > 0 {
 		pageURL, parseErr := url.Parse(item.Link)
 		if parseErr == nil && isAllowedHTTPURL(pageURL, allowHTTP) {
 			fetchCtx, cancel := context.WithTimeout(ctx, ogImageTimeout)
-			pageImage, pageIcon, err := fetchArticleMetadataFrom(fetchCtx, item.Link, client, allowHTTP, userAgent)
+			pageImage, pageIcon, err := fetchArticleMetadataAttempts(fetchCtx, item.Link, client, allowHTTP, userAgent, attempts)
 			cancel()
 			if err != nil {
 				pageErr = err
@@ -523,9 +530,16 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, 
 }
 
 func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool, userAgent string) (string, string, error) {
+	return fetchArticleMetadataAttempts(ctx, pageURL, client, allowHTTP, userAgent, ogImageAttempts)
+}
+
+// fetchArticleMetadataAttempts is fetchArticleMetadataFrom that reads the page at most attempts
+// times. A site that has answered 429 is read once: it keeps refusing for minutes, so the
+// retries a few seconds apart would only add to the requests it counts.
+func fetchArticleMetadataAttempts(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool, userAgent string, attempts int) (string, string, error) {
 	var lastErr error
 	var lastIcon string
-	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			select {
 			case <-ctx.Done():
@@ -576,10 +590,10 @@ func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return "", "", true, fmt.Errorf("article page answered %s", resp.Status)
+		return "", "", true, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", false, fmt.Errorf("article page answered %s", resp.Status)
+		return "", "", false, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 	metadataURL := pageURL
 	if resp.Request != nil && resp.Request.URL != nil {
@@ -635,10 +649,10 @@ func fetchArticleDateHeaderOnce(ctx context.Context, pageURL string, client *htt
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return "", true, fmt.Errorf("article page answered %s", resp.Status)
+		return "", true, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false, fmt.Errorf("article page answered %s", resp.Status)
+		return "", false, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 	return resp.Header.Get("Date"), false, nil
 }
