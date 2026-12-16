@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -364,6 +365,21 @@ func TestFetchOGImage(t *testing.T) {
 			w.Write([]byte(`<html><head><meta name="og:image" content="/img/og.png"></head></html>`))
 		case "/plain":
 			w.Write([]byte(`<html><head><title>Item</title></head><body>text</body></html>`))
+		case "/truncated":
+			// Announce a body longer than what is sent, then hang up mid-head, so the
+			// client sees a successful response whose body is cut short.
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server does not support hijacking")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack failed: %s", err)
+				return
+			}
+			conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n<html><head>"))
+			conn.Close()
 		default:
 			http.NotFound(w, r)
 		}
@@ -374,10 +390,11 @@ func TestFetchOGImage(t *testing.T) {
 		image   string
 		wantErr bool
 	}{
-		"/article":  {image: "https://example.com/og.png"},
-		"/relative": {image: server.URL + "/img/og.png"},
-		"/plain":    {},
-		"/missing":  {wantErr: true}, // 404 is a failure, not a page without an image
+		"/article":   {image: "https://example.com/og.png"},
+		"/relative":  {image: server.URL + "/img/og.png"},
+		"/plain":     {},
+		"/missing":   {wantErr: true}, // 404 is a failure, not a page without an image
+		"/truncated": {wantErr: true}, // a body cut short before the metadata is a failure
 	}
 	for path, tc := range cases {
 		// The test server listens on a loopback address, which the og:image client refuses,
@@ -392,6 +409,33 @@ func TestFetchOGImage(t *testing.T) {
 	}
 	if gotUserAgent != userAgent() {
 		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
+	}
+}
+
+// errBody hands out the data it holds and then fails, standing in for a response body cut
+// short on the wire.
+type errBody struct{ data string }
+
+func (b *errBody) Read(p []byte) (int, error) {
+	if b.data != "" {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	return 0, errors.New("connection reset")
+}
+
+func TestArticleMetadataInPage(t *testing.T) {
+	plain := `<html><head><title>Item</title></head><body>text</body></html>`
+	if image, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); image != "" || icon != "" || err != nil {
+		t.Errorf("plain page: image %q, icon %q, error %v; want all empty", image, icon, err)
+	}
+	if _, _, err := articleMetadataInPage(&errBody{data: "<html><head>"}, "https://example.com/a"); err == nil {
+		t.Error("body cut short before the metadata: want an error, got none")
+	}
+	image, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
+	if err != nil || image != "https://example.com/og.png" {
+		t.Errorf("body cut short after the image: image %q, error %v; want the image and no error", image, err)
 	}
 }
 

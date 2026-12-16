@@ -574,7 +574,10 @@ func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.
 	if resp.Request != nil && resp.Request.URL != nil {
 		metadataURL = resp.Request.URL.String()
 	}
-	image, icon = articleMetadataInPage(resp.Body, metadataURL)
+	image, icon, err = articleMetadataInPage(resp.Body, metadataURL)
+	if err != nil {
+		return "", "", false, err
+	}
 	if icon != "" {
 		iconURL, parseErr := url.Parse(icon)
 		if parseErr != nil || !isAllowedHTTPURL(iconURL, allowHTTP) {
@@ -695,17 +698,26 @@ func isPublicAddress(ip net.IP) bool {
 // ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
 // against pageURL, or "" when the body has none
 func ogImageInPage(body io.Reader, pageURL string) string {
-	image, _ := articleMetadataInPage(body, pageURL)
+	image, _, _ := articleMetadataInPage(body, pageURL)
 	return image
 }
 
-func articleMetadataInPage(body io.Reader, pageURL string) (string, string) {
+// articleMetadataInPage returns the first og:image and favicon links of the body, made absolute
+// against pageURL. A read failure partway through the body (a response cut short on the wire,
+// for example) is returned as an error when no image was found: the page looked fine but its
+// head may have been truncated before the metadata, and without the error a post without an
+// image would leave no trace at all. Once an image is found a later read failure does not
+// matter, so the error is dropped.
+func articleMetadataInPage(body io.Reader, pageURL string) (string, string, error) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
 	var image, icon string
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:
-			return image, icon
+			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) && image == "" {
+				return image, icon, err
+			}
+			return image, icon, nil
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
 			if token.Data == "meta" && image == "" {
