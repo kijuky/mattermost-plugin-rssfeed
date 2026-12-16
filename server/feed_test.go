@@ -593,11 +593,56 @@ func TestFetchOGImageWaitsLongerBetweenRetries(t *testing.T) {
 	if hits != ogImageAttempts {
 		t.Fatalf("hits = %d, want %d", hits, ogImageAttempts)
 	}
-	for i := 2; i < len(stamps); i++ {
+	for i := 1; i < len(stamps); i++ {
 		// The gap before attempt i+1 holds the pause ogImageBackoff(i) plus the failed request.
 		if gap := stamps[i].Sub(stamps[i-1]); gap < ogImageBackoff(i) {
 			t.Errorf("gap before attempt %d = %s, want at least %s", i+1, gap, ogImageBackoff(i))
 		}
+	}
+}
+
+// TestRetriesMakeEveryAttemptWithinTimeout checks that the pauses between the attempts leave
+// room for all of them inside ogImageTimeout. The delay and the deadline are both cut to a
+// tenth of their defaults, so the ratio between them is the same as in production: 0.7s of
+// pauses within a 1s deadline. Pauses one step too long (0.2s, 0.4s, 0.8s) end the fetch at
+// the deadline before the last attempt.
+func TestRetriesMakeEveryAttemptWithinTimeout(t *testing.T) {
+	old := ogImageRetryDelay
+	ogImageRetryDelay = time.Second / 10
+	t.Cleanup(func() { ogImageRetryDelay = old })
+
+	fetches := map[string]func(ctx context.Context, pageURL string) error{
+		"og:image": func(ctx context.Context, pageURL string) error {
+			_, err := fetchOGImageFrom(ctx, pageURL, http.DefaultClient, userAgent())
+			return err
+		},
+		"article metadata": func(ctx context.Context, pageURL string) error {
+			_, _, err := fetchArticleMetadataFrom(ctx, pageURL, http.DefaultClient, true, userAgent())
+			return err
+		},
+		"Date header": func(ctx context.Context, pageURL string) error {
+			_, err := fetchArticleDateHeader(ctx, pageURL, http.DefaultClient, userAgent())
+			return err
+		},
+	}
+	for name, fetch := range fetches {
+		t.Run(name, func(t *testing.T) {
+			var hits int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				http.Error(w, "boom", http.StatusBadGateway)
+			}))
+			defer server.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), ogImageTimeout/10)
+			defer cancel()
+			if err := fetch(ctx, server.URL); err == nil {
+				t.Fatal("expected an error from the server failures")
+			}
+			if hits != ogImageAttempts {
+				t.Errorf("hits = %d, want all %d attempts before the deadline", hits, ogImageAttempts)
+			}
+		})
 	}
 }
 

@@ -430,7 +430,9 @@ const ogImageAttempts = 4
 var ogImageRetryDelay = time.Second
 
 // ogImageBackoff is the pause before the retry that follows attempt, where attempt counts
-// from 1 for the first try. The pause doubles with every retry: 1s, 2s, 4s by default.
+// from 1 for the first try. The pause doubles with every retry: 1s, 2s, 4s by default. The
+// pauses add up to 7s, so every attempt still fits inside ogImageTimeout. A retry loop about
+// to make an attempt passes the one that just failed (attempt - 1).
 func ogImageBackoff(attempt int) time.Duration {
 	return ogImageRetryDelay << uint(attempt-1)
 }
@@ -505,7 +507,7 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, 
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(ogImageBackoff(attempt)):
+			case <-time.After(ogImageBackoff(attempt - 1)):
 			}
 		}
 		image, retry, err := fetchOGImageOnce(ctx, pageURL, client, userAgent)
@@ -528,7 +530,7 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 			select {
 			case <-ctx.Done():
 				return "", lastIcon, ctx.Err()
-			case <-time.After(ogImageBackoff(attempt)):
+			case <-time.After(ogImageBackoff(attempt - 1)):
 			}
 		}
 		image, icon, retry, err := fetchArticleMetadataOnce(ctx, pageURL, client, allowHTTP, userAgent)
@@ -606,7 +608,7 @@ func fetchArticleDateHeader(ctx context.Context, pageURL string, client *http.Cl
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(ogImageBackoff(attempt)):
+			case <-time.After(ogImageBackoff(attempt - 1)):
 			}
 		}
 		date, retry, err := fetchArticleDateHeaderOnce(ctx, pageURL, client, userAgent)
