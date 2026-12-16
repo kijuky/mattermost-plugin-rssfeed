@@ -800,6 +800,11 @@ func absoluteURL(pageURL, image string) string {
 // by the time the marker is dropped it always reads as the bracketed ellipsis […].
 var excerptMarker = regexp.MustCompile(`\s*\[…\]\s*$`)
 
+// codeMarker はサイトの CMS が銘柄リンクに置き換えるための目印（%%%184A%%%）。
+// ザイ・オンラインのフィードは、記事ページでは銘柄ページへのリンクになるこの目印を、
+// 展開しないまま description に載せている。中身のコードだけを残す。
+var codeMarker = regexp.MustCompile(`%%%([0-9A-Za-z]+)%%%`)
+
 // postText turns the HTML of an item into text for the post. Non-text media is removed so the
 // post has only one image, shown separately at the end, and the read-more marker and the
 // whitespace around what was removed are trimmed after that removal, so a summary that held
@@ -807,6 +812,7 @@ var excerptMarker = regexp.MustCompile(`\s*\[…\]\s*$`)
 // longer text is cut as plain text so the cut never leaves broken formatting. A max of 0 or
 // less keeps the whole text.
 func postText(body string, max int) (text string, err error) {
+	body = codeMarker.ReplaceAllString(body, "$1")
 	body = strings.TrimSpace(excerptMarker.ReplaceAllString(removeNonTextContent(body), ""))
 	plain := plainText(body)
 	if max <= 0 || utf8.RuneCountInString(plain) <= max {
