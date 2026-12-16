@@ -931,11 +931,10 @@ func escapeMarkdown(text string) string {
 }
 
 // attachmentEntities は Markdown が記法として読む文字を HTML 数値エンティティにする。
-// attachment の title と author name は Mattermost Mobile がエスケープせず Markdown に
-// 組み立てるため、角かっこなどの文字があるとリンク表記が壊れて生表記になる。Web
-// クライアントは attachment のこれらのフィールドのエンティティをデコードして表示し、
-// Mobile の Markdown パーサーも描画時にデコードするため、どちらのクライアントでも元の
-// 文字に見える。
+// attachment の title と author name はクライアントがエスケープせず Markdown
+// （**[title](title_link)** など）に組み立てて描画するため、角かっこなどの文字があると
+// リンク表記が壊れて生表記になる。エンティティは Markdown パーサーが描画時にデコードし、
+// 壊れないまま元の文字として表示される。
 var attachmentEntities = strings.NewReplacer(
 	`\`, `&#92;`,
 	`&`, `&#38;`,
@@ -949,9 +948,11 @@ var attachmentEntities = strings.NewReplacer(
 	`~`, `&#126;`,
 )
 
-// encodeAttachmentText attachment のフィールドを、クライアントが Markdown として読んでも
-// そのまま見える形にする。Post.Message の escapeMarkdown と違いバックスラッシュを使わない
-// のは、title はリンク先のあるクライアントではプレーンテキストとして描画されるため。
+// encodeAttachmentText attachment のフィールドを、Markdown として読んでも壊れず元の
+// 文字として見える形にする。Post.Message の escapeMarkdown と違いバックスラッシュを使わない
+// のは、title をプレーンテキストとして描画するクライアントではバックスラッシュ自身が見えて
+// しまうため。エンティティは Markdown パーサーとプレーンテキスト描画時のデコード
+// （Web の decodeHtmlEntities）の両方で元の文字に戻る。
 func encodeAttachmentText(text string) string {
 	return attachmentEntities.Replace(text)
 }
