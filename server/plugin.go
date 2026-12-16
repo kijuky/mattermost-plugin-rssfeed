@@ -298,7 +298,8 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// Keep the summary text-only and show one selected image at the end of the attachment.
 	// Current Mattermost Mobile clients translate ImageURL into an image block when
 	// MmBlocksEnabled is on, and the block renderer measures the loaded image itself.
-	// An article page that cannot be read is logged with what the page answered.
+	// An article page that cannot be read is logged with what the page answered. A post
+	// that ends up without an image is logged too, so a missing image leaves a trace.
 	// A feed may link to its article over http even though the site serves https, and some
 	// feeds (for example the Ministry of Defense) link with a path relative to the feed.
 	// The posted link and the article fetch both use the absolute https form, while the
@@ -312,6 +313,10 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			"url", fetchItem.Link,
 			"error", err.Error())
 	}
+	// Neither the feed, the article page, nor the item body carried an image. Many feeds
+	// carry no images at all, so this is informational, logged after the post succeeds
+	// so the log never claims a post that was not made.
+	postedWithoutImage := err == nil && image == ""
 	footer := itemDate(feedItem)
 	articleURL, articleURLErr := url.Parse(fetchItem.Link)
 	if !feedItemHasClock(feedItem) && articleURLErr == nil && isAllowedHTTPURL(articleURL, config.AllowHTTP) {
@@ -350,6 +355,11 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	if _, err := p.API.CreatePost(post); err != nil {
 		p.API.LogError(err.Error())
 		return err
+	}
+	if postedWithoutImage {
+		p.API.LogInfo("posted an item without an image",
+			"url", fetchItem.Link,
+			"feed", feedURL)
 	}
 
 	return nil

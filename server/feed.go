@@ -417,15 +417,16 @@ const maxOGImageBody = 1 << 20
 const ogImageTimeout = 10 * time.Second
 
 // ogImageAttempts is how many times an article page is fetched when the site answers with 429
-// or 5xx, because those answers usually pass after a moment. The pauses between the attempts
-// grow (see ogImageBackoff), so a rate-limit window that lasts a few seconds passes within
-// the attempts instead of ending them all with a 429.
+// or 5xx, or when its body is cut short partway through, because those answers usually pass
+// after a moment. The pauses between the attempts grow (see ogImageBackoff), so a rate-limit
+// window that lasts a few seconds passes within the attempts instead of ending them all with
+// a 429.
 const ogImageAttempts = 4
 
 // ogImageRetryDelay is the pause before the first retry of an attempt that answered 429 or
-// 5xx; later retries wait longer (see ogImageBackoff). The pause ends with the context as
-// well, so it stays inside the ogImageTimeout that bounds the whole fetch. A var so that
-// tests can shorten it.
+// 5xx, or whose body was cut short; later retries wait longer (see ogImageBackoff). The pause
+// ends with the context as well, so it stays inside the ogImageTimeout that bounds the whole
+// fetch. A var so that tests can shorten it.
 var ogImageRetryDelay = time.Second
 
 // ogImageBackoff is the pause before the retry that follows attempt, where attempt counts
@@ -475,13 +476,15 @@ func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink 
 			cancel()
 			if err != nil {
 				pageErr = err
-			} else {
-				if image == "" {
-					image = pageImage
-				}
-				if allowedIconURL(pageIcon, allowHTTP) {
-					icon = pageIcon
-				}
+			}
+			// A failed fetch still carries whatever was found before the failure
+			// (a cut body keeps the icon read so far), so what it carries is used
+			// whether or not it also returned an error.
+			if image == "" {
+				image = pageImage
+			}
+			if allowedIconURL(pageIcon, allowHTTP) {
+				icon = pageIcon
 			}
 		}
 	}
@@ -492,9 +495,9 @@ func postImageAndIcon(ctx context.Context, item *gofeed.Item, feedURL, feedLink 
 }
 
 // fetchOGImageFrom reads an article page with the given client and returns the URL of its
-// first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx is
-// fetched again after a growing pause (see ogImageBackoff); every other failure is returned
-// as an error.
+// first og:image meta tag, or "" when the page has none. A page that answers 429 or 5xx, or
+// whose body is cut short before the metadata, is fetched again after a growing pause (see
+// ogImageBackoff); every other failure is returned as an error.
 func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, userAgent string) (string, error) {
 	var lastErr error
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
@@ -519,11 +522,12 @@ func fetchOGImageFrom(ctx context.Context, pageURL string, client *http.Client, 
 
 func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.Client, allowHTTP bool, userAgent string) (string, string, error) {
 	var lastErr error
+	var lastIcon string
 	for attempt := 1; attempt <= ogImageAttempts; attempt++ {
 		if attempt > 1 {
 			select {
 			case <-ctx.Done():
-				return "", "", ctx.Err()
+				return "", lastIcon, ctx.Err()
 			case <-time.After(ogImageBackoff(attempt)):
 			}
 		}
@@ -532,16 +536,21 @@ func fetchArticleMetadataFrom(ctx context.Context, pageURL string, client *http.
 			return image, icon, nil
 		}
 		lastErr = err
+		// A later attempt that fails before reading any icon must not drop the one
+		// an earlier attempt found.
+		if icon != "" {
+			lastIcon = icon
+		}
 		if !retry {
-			return "", "", err
+			return "", lastIcon, err
 		}
 	}
-	return "", "", lastErr
+	return "", lastIcon, lastErr
 }
 
 // fetchOGImageOnce reads the article page once and returns the URL of its first og:image meta
-// tag, or "" when the page has none. The bool reports whether the failure was a 429 or a 5xx,
-// which passes after a moment and is worth fetching again.
+// tag, or "" when the page has none. The bool reports whether the failure was a 429, a 5xx, or
+// a body cut short partway through, which pass after a moment and are worth fetching again.
 func fetchOGImageOnce(ctx context.Context, pageURL string, client *http.Client, userAgent string) (image string, retry bool, err error) {
 	image, _, retry, err = fetchArticleMetadataOnce(ctx, pageURL, client, true, userAgent)
 	return image, retry, err
@@ -574,7 +583,13 @@ func fetchArticleMetadataOnce(ctx context.Context, pageURL string, client *http.
 	if resp.Request != nil && resp.Request.URL != nil {
 		metadataURL = resp.Request.URL.String()
 	}
-	image, icon = articleMetadataInPage(resp.Body, metadataURL)
+	image, icon, err = articleMetadataInPage(resp.Body, metadataURL)
+	if err != nil {
+		// The body was cut short partway through, and no image was found before the
+		// cut. The icon found so far is kept, and the failure is retryable: a
+		// connection that resets mid-body is often temporary, like a 429 or a 5xx.
+		return "", icon, true, err
+	}
 	if icon != "" {
 		iconURL, parseErr := url.Parse(icon)
 		if parseErr != nil || !isAllowedHTTPURL(iconURL, allowHTTP) {
@@ -695,17 +710,26 @@ func isPublicAddress(ip net.IP) bool {
 // ogImageInPage returns the content of the first og:image meta tag in the body, made absolute
 // against pageURL, or "" when the body has none
 func ogImageInPage(body io.Reader, pageURL string) string {
-	image, _ := articleMetadataInPage(body, pageURL)
+	image, _, _ := articleMetadataInPage(body, pageURL)
 	return image
 }
 
-func articleMetadataInPage(body io.Reader, pageURL string) (string, string) {
+// articleMetadataInPage returns the first og:image and favicon links of the body, made absolute
+// against pageURL. A read failure partway through the body (a response cut short on the wire,
+// for example) is returned as an error when no image was found: the page looked fine but its
+// head may have been truncated before the metadata, and without the error a post without an
+// image would leave no trace at all. Once an image is found a later read failure does not
+// matter, so the error is dropped.
+func articleMetadataInPage(body io.Reader, pageURL string) (string, string, error) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxOGImageBody))
 	var image, icon string
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:
-			return image, icon
+			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) && image == "" {
+				return image, icon, err
+			}
+			return image, icon, nil
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
 			if token.Data == "meta" && image == "" {

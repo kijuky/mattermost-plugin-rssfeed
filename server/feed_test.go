@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -353,6 +354,7 @@ func TestBodyImageURL(t *testing.T) {
 }
 
 func TestFetchOGImage(t *testing.T) {
+	shortRetryDelay(t)
 	var gotUserAgent string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUserAgent = r.Header.Get("User-Agent")
@@ -364,6 +366,21 @@ func TestFetchOGImage(t *testing.T) {
 			w.Write([]byte(`<html><head><meta name="og:image" content="/img/og.png"></head></html>`))
 		case "/plain":
 			w.Write([]byte(`<html><head><title>Item</title></head><body>text</body></html>`))
+		case "/truncated":
+			// Announce a body longer than what is sent, then hang up mid-head, so the
+			// client sees a successful response whose body is cut short.
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server does not support hijacking")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("hijack failed: %s", err)
+				return
+			}
+			conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n<html><head>"))
+			conn.Close()
 		default:
 			http.NotFound(w, r)
 		}
@@ -374,10 +391,11 @@ func TestFetchOGImage(t *testing.T) {
 		image   string
 		wantErr bool
 	}{
-		"/article":  {image: "https://example.com/og.png"},
-		"/relative": {image: server.URL + "/img/og.png"},
-		"/plain":    {},
-		"/missing":  {wantErr: true}, // 404 is a failure, not a page without an image
+		"/article":   {image: "https://example.com/og.png"},
+		"/relative":  {image: server.URL + "/img/og.png"},
+		"/plain":     {},
+		"/missing":   {wantErr: true}, // 404 is a failure, not a page without an image
+		"/truncated": {wantErr: true}, // a body cut short before the metadata is a failure
 	}
 	for path, tc := range cases {
 		// The test server listens on a loopback address, which the og:image client refuses,
@@ -392,6 +410,109 @@ func TestFetchOGImage(t *testing.T) {
 	}
 	if gotUserAgent != userAgent() {
 		t.Errorf("User-Agent = %q, want %q", gotUserAgent, userAgent())
+	}
+}
+
+// errBody hands out the data it holds and then fails, standing in for a response body cut
+// short on the wire.
+type errBody struct{ data string }
+
+func (b *errBody) Read(p []byte) (int, error) {
+	if b.data != "" {
+		n := copy(p, b.data)
+		b.data = b.data[n:]
+		return n, nil
+	}
+	return 0, errors.New("connection reset")
+}
+
+func TestArticleMetadataInPage(t *testing.T) {
+	plain := `<html><head><title>Item</title></head><body>text</body></html>`
+	if image, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); image != "" || icon != "" || err != nil {
+		t.Errorf("plain page: image %q, icon %q, error %v; want all empty", image, icon, err)
+	}
+	if _, _, err := articleMetadataInPage(&errBody{data: "<html><head>"}, "https://example.com/a"); err == nil {
+		t.Error("body cut short before the metadata: want an error, got none")
+	}
+	image, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
+	if err != nil || image != "https://example.com/og.png" {
+		t.Errorf("body cut short after the image: image %q, error %v; want the image and no error", image, err)
+	}
+}
+
+// A body cut short before the metadata is retried like a 429 or a 5xx, and whatever the page
+// carried before the cut (here the icon) is kept instead of falling back to the feed's own.
+func TestPostImageAndIconKeepsIconWhenBodyCutShort(t *testing.T) {
+	shortRetryDelay(t)
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server does not support hijacking")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack failed: %s", err)
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n" +
+			`<html><head><link rel="icon" href="/icon.png">`))
+		conn.Close()
+	}))
+	defer server.Close()
+
+	item := &gofeed.Item{Link: server.URL + "/article"}
+	image, icon, err := postImageAndIcon(context.Background(), item, "https://example.com/feed.xml", "https://example.com/feed.xml", true, http.DefaultClient, userAgent())
+	if err == nil {
+		t.Error("a body cut short before the metadata: want an error, got none")
+	}
+	if image != "" {
+		t.Errorf("image = %q, want none", image)
+	}
+	if icon != server.URL+"/icon.png" {
+		t.Errorf("icon = %q, want the icon read before the cut", icon)
+	}
+	if hits != ogImageAttempts {
+		t.Errorf("hits = %d, want %d retries of the cut body", hits, ogImageAttempts)
+	}
+}
+
+// An attempt cut short before the deadline keeps its icon: the pause before the next attempt
+// ends with the context, and the deadline must not drop the icon read so far.
+func TestFetchArticleMetadataKeepsIconWhenContextEnds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server does not support hijacking")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack failed: %s", err)
+			return
+		}
+		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n" +
+			`<html><head><link rel="icon" href="/icon.png">`))
+		conn.Close()
+	}))
+	defer server.Close()
+
+	// The retry delay is left at its default here: the first attempt reads the icon and
+	// fails, and the pause before the second attempt must end with the context.
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	image, icon, err := fetchArticleMetadataFrom(ctx, server.URL+"/article", http.DefaultClient, true, userAgent())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want the deadline", err)
+	}
+	if image != "" {
+		t.Errorf("image = %q, want none", image)
+	}
+	if icon != server.URL+"/icon.png" {
+		t.Errorf("icon = %q, want the icon read before the deadline", icon)
 	}
 }
 
