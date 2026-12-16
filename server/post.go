@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"net/url"
+	"time"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mmcdole/gofeed"
+)
+
+// createBotPost はフィードの項目を 1 件投稿する。
+func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, feed *gofeed.Feed, feedURL string, item *gofeed.Item) error {
+	config := p.getConfiguration()
+	title, text := p.postContent(ctx, config, feed, item)
+
+	// 投稿のリンクと記事ページの取得には、絶対 URL で https にしたリンクを使う。item 自身の
+	// リンクは変えない。既読のキー（itemKey）が変わるため。
+	article := *item
+	article.Link = articleLink(feedURL, item.Link, config.AllowHTTP)
+	media, host, deferred, mediaErr := p.readArticle(ctx, newArticleFetcher(config), &article, feedURL, feed.Link)
+	if mediaErr != nil {
+		p.API.LogWarn("failed to fetch metadata from an article page",
+			"url", article.Link,
+			"error", mediaErr.Error())
+	}
+
+	post := &model.Post{
+		UserId:    p.botUserID,
+		ChannelId: channelID,
+		Type:      model.PostTypeMessageAttachment,
+		Props: map[string]any{
+			model.PostPropsAttachments: []*model.MessageAttachment{
+				{
+					Title:      encodeAttachmentText(title),
+					TitleLink:  article.Link,
+					Text:       text,
+					Timestamp:  item.Published,
+					AuthorName: encodeAttachmentText(feed.Title),
+					AuthorLink: feed.Link,
+					AuthorIcon: media.icon,
+					// 本文には画像を入れず、選んだ 1 枚を添付の末尾に出す。モバイルの
+					// クライアントは ImageURL を画像のブロックにして、大きさを自分で測る。
+					ImageURL: media.image,
+					Footer:   itemDate(item, media.date),
+				},
+			},
+		},
+	}
+
+	created, appErr := p.API.CreatePost(post)
+	if appErr != nil {
+		p.API.LogError("failed to create a post", "url", article.Link, "error", appErr.Error())
+		return appErr
+	}
+
+	switch {
+	case media.image != "":
+	case deferred:
+		p.queueImageBackfill(imageBackfill{
+			PostID: created.Id,
+			Link:   article.Link,
+			Host:   host,
+			Added:  created.CreateAt,
+		})
+	case mediaErr == nil:
+		// フィードにも記事ページにも項目の本文にも画像が無かった。画像の無いフィードは多い
+		// ので情報として残す。投稿の後に出すのは、できなかった投稿をログに書かないため。
+		p.API.LogInfo("posted an item without an image",
+			"url", article.Link,
+			"feed", feedURL)
+	}
+
+	return nil
+}
+
+// postContent は投稿のタイトルと本文を返す。
+func (p *RSSFeedPlugin) postContent(ctx context.Context, config *configuration, feed *gofeed.Feed, item *gofeed.Item) (string, string) {
+	title := item.Title
+	body := itemBody(item, config.titleSimilarityThreshold())
+	if config.translateEnabled() && needsTranslation(feed.Language, config.TranslateTarget) {
+		title, body = p.translateItem(ctx, config, feed, title, body)
+	}
+	// タイトルは訳した後に切る。訳文の言語によらず、設定の長さを超えないように。
+	title = postTitle(title, config.maxTitleLength())
+
+	text, err := postText(body, config.maxTextLength())
+	if err != nil {
+		p.API.LogError("failed to convert the text of an item", "url", item.Link, "error", err.Error())
+		text = ""
+	}
+	return title, text
+}
+
+// readArticle は記事ページをサイトに許された間隔で読み、投稿の画像とアイコンを選ぶ。429 を
+// 返したサイトで次の取得の番が来ていないときは読まずに、deferred を返す。呼んだ側は画像を
+// 待たずに投稿し、画像は後から足す（imageBackfill）。host は記事ページのサイトで、取得先に
+// ならないリンクなら空。
+func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string) (media postMedia, host string, deferred bool, err error) {
+	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
+		host = articleURL.Host
+	}
+
+	attempts := 0
+	if host != "" {
+		wait, limited, ok := p.pacer.reserve(host, time.Now())
+		switch {
+		case !ok:
+			deferred = true
+		case limited:
+			// 429 を返したサイトは数分は断り続けるので、数秒おきの取り直しは数えられる
+			// 要求を増やすだけ
+			attempts = 1
+		default:
+			attempts = articleFetchAttempts
+		}
+		time.Sleep(wait)
+	}
+
+	media, err = selectPostMedia(ctx, fetcher, item, feedURL, feedLink, attempts)
+	if attempts > 0 && p.pacer.record(host, err, time.Now()) {
+		deferred = true
+	}
+	return media, host, deferred, err
+}

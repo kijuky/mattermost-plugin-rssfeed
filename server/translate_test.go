@@ -36,8 +36,7 @@ func TestNeedsTranslation(t *testing.T) {
 		{"en-us", "ja", true},
 		{"ja", "ja", false},
 		{"ja-JP", "ja", false},
-		// feeds without a language declaration are always translated, so the
-		// service can detect the language itself
+		// 言語を書いていないフィードは常に訳し、言語の判定はサービスに任せる
 		{"", "ja", true},
 	} {
 		if got := needsTranslation(test.feed, test.target); got != test.want {
@@ -46,7 +45,7 @@ func TestNeedsTranslation(t *testing.T) {
 	}
 }
 
-// translateServer answers requests the way LibreTranslate does, and records what it received
+// translateServer は LibreTranslate と同じように答え、受け取った要求を残す。
 func translateServer(t *testing.T, status int) (*httptest.Server, *translateRequest) {
 	t.Helper()
 	var received translateRequest
@@ -91,7 +90,7 @@ func TestTranslateError(t *testing.T) {
 	}
 }
 
-// echoServer answers every translation with the text it received, and counts the requests
+// echoServer は受け取った文をそのまま訳文として返し、要求の数を数える。
 func echoServer(t *testing.T) (*httptest.Server, *int) {
 	t.Helper()
 	requests := 0
@@ -111,10 +110,10 @@ func echoServer(t *testing.T) (*httptest.Server, *int) {
 func TestTranslateItem(t *testing.T) {
 	server, requests := echoServer(t)
 	p := &RSSFeedPlugin{}
-	p.setConfiguration(&configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"})
+	config := &configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"}
 	feed := &gofeed.Feed{}
 
-	title, body := p.translateItem(context.Background(), feed, "Title", "<p>Text</p>")
+	title, body := p.translateItem(context.Background(), config, feed, "Title", "<p>Text</p>")
 	if title != "translated: Title" || body != "translated: <p>Text</p>" {
 		t.Errorf("got %q, %q; want both parts translated", title, body)
 	}
@@ -122,8 +121,8 @@ func TestTranslateItem(t *testing.T) {
 		t.Errorf("the service was asked %d times, want 2", *requests)
 	}
 
-	// An item whose summary repeats its title has no body left to translate
-	title, body = p.translateItem(context.Background(), feed, "Title", "")
+	// 要約がタイトルの繰り返しの項目には、訳す本文が残らない
+	title, body = p.translateItem(context.Background(), config, feed, "Title", "")
 	if title != "translated: Title" || body != "" {
 		t.Errorf("got %q, %q; want only the title translated", title, body)
 	}

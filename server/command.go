@@ -3,23 +3,21 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
-	"github.com/mattermost/mattermost/server/public/shared/mlog"
 )
 
-// COMMAND_HELP is the text you see when you type /feed help
-const COMMAND_HELP = `* |/feed subscribe url| or |/feed sub url| - Connect your Mattermost channel to an RSS feed 
-* |/feed list| - Lists the RSS feeds you have subscribed to
-* |/feed unsubscribe url| or |/feed unsub url| - Unsubscribes the Mattermost channel from the RSS feed`
+// commandHelp は /feed help で出す説明。
+const commandHelp = "###### Mattermost RSSFeed Plugin - Slash Command Help\n" +
+	"* `/feed subscribe url` or `/feed sub url` - Connect your Mattermost channel to an RSS feed\n" +
+	"* `/feed list` - Lists the RSS feeds you have subscribed to\n" +
+	"* `/feed unsubscribe url` or `/feed unsub url` - Unsubscribes the Mattermost channel from the RSS feed"
 
-// subscribeTimeout limits how long /feed subscribe waits for the feed. Some feeds answer
-// slowly (books.rakuten.co.jp took about 10 seconds), so the wait is longer than a normal
-// request needs.
+// subscribeTimeout は /feed subscribe がフィードを待つ上限。答えの遅いフィードがある
+// （books.rakuten.co.jp は約 10 秒かかった）ので、ふつうの要求より長くする。
 const subscribeTimeout = 30 * time.Second
 
 func getCommand() *model.Command {
@@ -33,106 +31,102 @@ func getCommand() *model.Command {
 	}
 }
 
-func getCommandResponse(responseType, text string) *model.CommandResponse {
+// ephemeral はコマンドを打った人にだけ見える応答を返す。
+func ephemeral(text string) *model.CommandResponse {
 	return &model.CommandResponse{
-		ResponseType: responseType,
+		ResponseType: model.CommandResponseTypeEphemeral,
 		Text:         text,
 		Type:         model.PostTypeDefault,
 	}
 }
 
-// feedURLAllowed refuses feed URLs that would be read over plain http, unless the System
-// Console setting AllowHTTP is checked. http feeds travel without encryption, so they are
-// not accepted by default.
-func feedURLAllowed(rawURL string, allowHTTP bool) error {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("not a valid URL: %s", rawURL)
-	}
-	if u.Scheme == "http" && !allowHTTP {
-		return httpRefusedError()
-	}
-	return nil
-}
-
-// ExecuteCommand will execute commands ...
+// ExecuteCommand は /feed を実行する。
 func (p *RSSFeedPlugin) ExecuteCommand(c *plugin.Context, args *model.CommandArgs) (*model.CommandResponse, *model.AppError) {
-
-	split := strings.Fields(args.Command)
-	command := split[0]
-	parameters := []string{}
-	action := ""
-	if len(split) > 1 {
-		action = split[1]
-	}
-	if len(split) > 2 {
-		parameters = split[2:]
-	}
-
-	if command != "/feed" {
+	fields := strings.Fields(args.Command)
+	if len(fields) == 0 || fields[0] != "/feed" {
 		return &model.CommandResponse{}, nil
+	}
+	action := ""
+	if len(fields) > 1 {
+		action = fields[1]
+	}
+	var parameters []string
+	if len(fields) > 2 {
+		parameters = fields[2:]
 	}
 
 	switch action {
 	case "list":
-		txt := "### Subscriptions in this channel\n"
-		subscriptions, err := p.getSubscriptions()
-		if err != nil {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, err.Error()), nil
-		}
-
-		for _, value := range subscriptions.Subscriptions {
-			if value.ChannelID == args.ChannelId {
-				txt += fmt.Sprintf("* `%s`\n", value.URL)
-			}
-		}
-		return getCommandResponse(model.CommandResponseTypeEphemeral, txt), nil
+		return p.executeList(args.ChannelId), nil
 	case "subscribe", "sub":
-
-		if len(parameters) == 0 {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, "Please specify a url."), nil
-		} else if len(parameters) > 1 {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, "Please specify a valid url."), nil
+		feedURL, response := oneURL(parameters)
+		if response != nil {
+			return response, nil
 		}
-
-		url := parameters[0]
-
-		if err := feedURLAllowed(url, p.getConfiguration().AllowHTTP); err != nil {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, err.Error()), nil
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
-		defer cancel()
-
-		if _, err := fetchFeed(ctx, url, p.getConfiguration().AllowHTTP, p.getConfiguration().fetchUserAgent()); err != nil {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Could not read a feed from %s: %s", url, err.Error())), nil
-		}
-
-		if err := p.subscribe(ctx, args.ChannelId, url); err != nil {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, err.Error()), nil
-		}
-
-		return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Successfully subscribed to %s.", url)), nil
+		return p.executeSubscribe(args.ChannelId, feedURL), nil
 	case "unsubscribe", "unsub":
-		if len(parameters) == 0 {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, "Please specify a url."), nil
-		} else if len(parameters) > 1 {
-			return getCommandResponse(model.CommandResponseTypeEphemeral, "Please specify a valid url."), nil
+		feedURL, response := oneURL(parameters)
+		if response != nil {
+			return response, nil
 		}
-
-		url := parameters[0]
-
-		if err := p.unsubscribe(args.ChannelId, url); err != nil {
-			mlog.Error(err.Error())
-			return getCommandResponse(model.CommandResponseTypeEphemeral, "Encountered an error trying to unsubscribe. Please try again."), nil
-		}
-
-		return getCommandResponse(model.CommandResponseTypeEphemeral, fmt.Sprintf("Succesfully unsubscribed from %s.", url)), nil
-	case "help":
-		text := "###### Mattermost RSSFeed Plugin - Slash Command Help\n" + strings.Replace(COMMAND_HELP, "|", "`", -1)
-		return getCommandResponse(model.CommandResponseTypeEphemeral, text), nil
+		return p.executeUnsubscribe(args.ChannelId, feedURL), nil
 	default:
-		text := "###### Mattermost RSSFeed Plugin - Slash Command Help\n" + strings.Replace(COMMAND_HELP, "|", "`", -1)
-		return getCommandResponse(model.CommandResponseTypeEphemeral, text), nil
+		return ephemeral(commandHelp), nil
 	}
+}
+
+// oneURL は引数がちょうど 1 つの URL であることを確かめる。そうでなければ応答を返す。
+func oneURL(parameters []string) (string, *model.CommandResponse) {
+	switch len(parameters) {
+	case 0:
+		return "", ephemeral("Please specify a url.")
+	case 1:
+		return parameters[0], nil
+	default:
+		return "", ephemeral("Please specify a valid url.")
+	}
+}
+
+func (p *RSSFeedPlugin) executeList(channelID string) *model.CommandResponse {
+	subscriptions, err := p.getSubscriptions()
+	if err != nil {
+		p.API.LogError("failed to read the subscriptions", "error", err.Error())
+		return ephemeral(err.Error())
+	}
+
+	text := "### Subscriptions in this channel\n"
+	for _, subscription := range subscriptions.Subscriptions {
+		if subscription.ChannelID == channelID {
+			text += fmt.Sprintf("* `%s`\n", subscription.URL)
+		}
+	}
+	return ephemeral(text)
+}
+
+func (p *RSSFeedPlugin) executeSubscribe(channelID, feedURL string) *model.CommandResponse {
+	config := p.getConfiguration()
+	if err := feedURLAllowed(feedURL, config.AllowHTTP); err != nil {
+		return ephemeral(err.Error())
+	}
+
+	// 読めないフィードを購読すると、心拍のたびにエラーが出るだけなので、先に読んで確かめる
+	ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
+	defer cancel()
+	if _, err := fetchFeed(ctx, feedURL, config.AllowHTTP, config.fetchUserAgent()); err != nil {
+		return ephemeral(fmt.Sprintf("Could not read a feed from %s: %s", feedURL, err.Error()))
+	}
+
+	if err := p.subscribe(channelID, feedURL); err != nil {
+		p.API.LogError("failed to subscribe", "url", feedURL, "error", err.Error())
+		return ephemeral(err.Error())
+	}
+	return ephemeral(fmt.Sprintf("Successfully subscribed to %s.", feedURL))
+}
+
+func (p *RSSFeedPlugin) executeUnsubscribe(channelID, feedURL string) *model.CommandResponse {
+	if err := p.unsubscribe(channelID, feedURL); err != nil {
+		p.API.LogError("failed to unsubscribe", "url", feedURL, "error", err.Error())
+		return ephemeral("Encountered an error trying to unsubscribe. Please try again.")
+	}
+	return ephemeral(fmt.Sprintf("Successfully unsubscribed from %s.", feedURL))
 }

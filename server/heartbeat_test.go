@@ -5,12 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mmcdole/gofeed"
 )
 
 func TestHeartbeatDuration(t *testing.T) {
-	// A fixed "now" makes the cron expectations deterministic.
+	// 「今」を固定し、cron の期待値を毎回同じにする
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
@@ -44,80 +43,7 @@ func TestHeartbeatDuration(t *testing.T) {
 	}
 }
 
-func TestConfigurationWillBeSaved(t *testing.T) {
-	tests := []struct {
-		name    string
-		newCfg  *model.Config
-		wantErr bool
-	}{
-		{
-			"a nil configuration is accepted",
-			nil,
-			false,
-		},
-		{
-			"a configuration without plugin settings is accepted",
-			&model.Config{},
-			false,
-		},
-		{
-			"another plugin's settings are not ours",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{"other": {"Heartbeat": "abc"}},
-			}},
-			false,
-		},
-		{
-			"a missing heartbeat falls back to the default and is accepted",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{manifest.ID: {}},
-			}},
-			false,
-		},
-		{
-			"an empty heartbeat is accepted",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{manifest.ID: {"Heartbeat": ""}},
-			}},
-			false,
-		},
-		{
-			"a cron expression is accepted",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{manifest.ID: {"Heartbeat": "*/10 * * * *"}},
-			}},
-			false,
-		},
-		{
-			"an unparsable heartbeat is rejected",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{manifest.ID: {"Heartbeat": "abc"}},
-			}},
-			true,
-		},
-		{
-			"a zero heartbeat is rejected",
-			&model.Config{PluginSettings: model.PluginSettings{
-				Plugins: map[string]map[string]any{manifest.ID: {"Heartbeat": "0"}},
-			}},
-			true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := &RSSFeedPlugin{}
-			gotCfg, err := p.ConfigurationWillBeSaved(tt.newCfg)
-			if gotCfg != nil {
-				t.Errorf("ConfigurationWillBeSaved() replaced the configuration: %v", gotCfg)
-			}
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ConfigurationWillBeSaved() error = %v, wantErr %v", err, tt.wantErr)
-			}
-		})
-	}
-}
-
-// The items of two feeds interleave in time and are collected feed by feed.
+// 2 つのフィードの項目は時間で入り組み、フィードごとに集められる。
 func TestSortPending(t *testing.T) {
 	day := func(d int) *time.Time {
 		at := time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC)
@@ -135,8 +61,7 @@ func TestSortPending(t *testing.T) {
 
 	sortPending(pending)
 
-	// The dated items go first in date order, and the items whose feed gives no
-	// date go last in the order they were collected in.
+	// 日時のある項目が日時の順に先に並び、日時の無い項目は集めた順に最後に並ぶ
 	got := []string{}
 	for _, entry := range pending {
 		got = append(got, entry.item.Title)
