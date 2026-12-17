@@ -291,7 +291,7 @@ func TestPickImage(t *testing.T) {
 	}
 }
 
-// VerifyImages がオンなら、フィードの画像が開けなければ og:image、それも開けなければ
+// VerifyImages がオンなら、フィードの画像が無効なら og:image、それも無効なら
 // twitter:image に移る。
 func TestSelectPostMediaVerifiesImages(t *testing.T) {
 	var hits []string

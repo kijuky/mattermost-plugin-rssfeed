@@ -16,13 +16,13 @@ type postMedia struct {
 	image string
 	icon  string
 	date  string
-	// rejectedImages は、開けなかったので使わなかった画像の候補と理由（VerifyImages）
+	// rejectedImages は、無効と判定して使わなかった画像の候補と理由（VerifyImages）
 	rejectedImages []error
 }
 
 // selectPostMedia は投稿の画像とアイコンを選ぶ。画像は、フィードが項目に付けた画像、無ければ
 // 記事ページの og:image、それも無ければ twitter:image を使う。VerifyImages がオンなら、
-// 候補を実際に取得し、開けなかったものは飛ばす。アイコンは記事ページのものを使い、無ければ
+// 候補を実際に取得し、無効なものは飛ばす。アイコンは記事ページのものを使い、無ければ
 // サイトの /favicon.ico にする。
 //
 // 記事ページは最大 attempts 回読む。0 なら読まず、フィードだけから選ぶ（サイトに要求を

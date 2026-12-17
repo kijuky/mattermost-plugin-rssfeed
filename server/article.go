@@ -54,7 +54,7 @@ type articleFetcher struct {
 	client    *http.Client
 	allowHTTP bool
 	userAgent string
-	// verifyImages が立っていれば、画像の候補を実際に取得し、開けるものだけを使う
+	// verifyImages が立っていれば、画像の候補を実際に取得し、有効なものだけを使う
 	verifyImages bool
 }
 
@@ -243,7 +243,7 @@ func linkIcon(token html.Token) string {
 const imageCheckTimeout = 10 * time.Second
 
 // pickImage は candidates の順に、使う画像を選ぶ。verifyImages が立っていなければ最初の
-// 候補を、立っていれば開けた最初の候補を返す。rejected は開けなかった候補と、その理由。
+// 候補を、立っていれば有効と判定した最初の候補を返す。rejected は無効と判定した候補と、その理由。
 func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (image string, rejected []error) {
 	for _, candidate := range candidates {
 		if candidate == "" {
