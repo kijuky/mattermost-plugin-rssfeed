@@ -96,9 +96,14 @@ func (p *RSSFeedPlugin) executeList(channelID string) *model.CommandResponse {
 
 	text := "### Subscriptions in this channel\n"
 	for _, subscription := range subscriptions.Subscriptions {
-		if subscription.ChannelID == channelID {
-			text += fmt.Sprintf("* `%s`\n", subscription.URL)
+		if subscription.ChannelID != channelID {
+			continue
 		}
+		text += fmt.Sprintf("* `%s`", subscription.URL)
+		if subscription.PagesRefused {
+			text += " (the site refuses article pages; subscribe again to fetch them)"
+		}
+		text += "\n"
 	}
 	return ephemeral(text)
 }

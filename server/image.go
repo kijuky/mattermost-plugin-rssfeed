@@ -9,45 +9,59 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
+	"golang.org/x/net/html"
 )
 
 // postMedia は投稿に添える画像とアイコン、記事ページの Date ヘッダー。
 type postMedia struct {
 	image string
-	icon  string
-	date  string
+	// thumbnail は、image がサイトの用意したサムネイル（フィードの画像、og:image、
+	// twitter:image）であること。false で image があれば、本文の画像で代えている。
+	thumbnail bool
+	icon      string
+	date      string
 	// rejectedImages は、無効と判定して使わなかった画像の候補と理由（VerifyImages）
 	rejectedImages []error
 }
 
-// selectPostMedia は投稿の画像とアイコンを選ぶ。画像は、フィードが項目に付けた画像、無ければ
-// 記事ページの og:image、それも無ければ twitter:image を使う。VerifyImages がオンなら、
-// 候補を実際に取得し、無効なものは飛ばす。アイコンは記事ページのものを使い、無ければ
-// サイトの /favicon.ico にする。
+// selectPostMedia は投稿の画像とアイコンを選ぶ。
 //
-// 記事ページは最大 attempts 回読む。0 なら読まず、フィードだけから選ぶ（サイトに要求を
-// 控えるよう言われたとき。hostPacer を参照）。記事ページを読めなかったときも、フィードから
-// 選べたものは返し、エラーはログのために返す。
+// 画像は、まずサイトがサムネイルとして用意していそうな画像から選ぶ。フィードが項目に付けた
+// 画像、記事ページの og:image、twitter:image の順。どれも無ければ、項目の本文の最初の画像で
+// 代える。本文の画像はサムネイルとして選ばれたものかは分からないが、少なくとも表示できる。
+// VerifyImages がオンなら、候補を実際に取得し、無効なものは飛ばす。アイコンは記事ページの
+// ものを使い、無ければサイトの /favicon.ico にする。
+//
+// 記事ページは最大 attempts 回読む。0 なら読まず、記事ページの候補を除いて選ぶ（設定で
+// 記事ページを取得しないとき、サイトに要求を控えるよう言われたとき。hostPacer を参照）。
+// 記事ページを読めなかったときも、選べたものは返し、エラーはログのために返す。
 func selectPostMedia(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string, attempts int) (postMedia, error) {
 	media := postMedia{icon: feedIconURL(feedLink, fetcher.allowHTTP)}
-	candidates := []string{thumbnailURL(item, feedURL)}
+	thumbnails := []string{thumbnailURL(item, feedURL)}
 	var pageErr error
 	if attempts > 0 && allowedURL(item.Link, fetcher.allowHTTP) {
 		page, err := fetcher.fetch(ctx, item.Link, attempts)
 		pageErr = err
-		candidates = append(candidates, page.images...)
+		thumbnails = append(thumbnails, page.images...)
 		if page.icon != "" {
 			media.icon = page.icon
 		}
 		media.date = page.date
 	}
-	media.image, media.rejectedImages = fetcher.pickImage(ctx, candidates)
+
+	media.image, media.rejectedImages = fetcher.pickImage(ctx, thumbnails)
+	media.thumbnail = media.image != ""
+	if !media.thumbnail {
+		var rejected []error
+		media.image, rejected = fetcher.pickImage(ctx, []string{bodyImageURL(item, feedURL)})
+		media.rejectedImages = append(media.rejectedImages, rejected...)
+	}
 	return media, pageErr
 }
 
 // feedIconURL は、サイトのルートの /favicon.ico を返す。
 func feedIconURL(feedLink string, allowHTTP bool) string {
-	u, err := url.Parse(feedLink)
+	u, err := url.Parse(upgradeHTTPToHTTPS(feedLink, allowHTTP))
 	if err != nil || !isAllowedHTTPURL(u, allowHTTP) {
 		return ""
 	}
@@ -67,6 +81,38 @@ func thumbnailURL(item *gofeed.Item, feedURL string) string {
 		return ""
 	}
 	return absoluteURL(feedURL, image)
+}
+
+// bodyImageURL は、項目の本文の最初の画像の絶対 URL を返す。全文（content）を先に見る。
+// Atom は画像を content に入れることが多い。
+func bodyImageURL(item *gofeed.Item, feedURL string) string {
+	for _, body := range []string{item.Content, item.Description} {
+		if src := firstImage(body); src != "" {
+			return absoluteURL(feedURL, src)
+		}
+	}
+	return ""
+}
+
+// firstImage は HTML の最初の img 要素の src を返す。
+func firstImage(body string) string {
+	tokenizer := html.NewTokenizer(strings.NewReader(body))
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			if token.Data != "img" {
+				continue
+			}
+			for _, attr := range token.Attr {
+				if attr.Key == "src" && attr.Val != "" {
+					return attr.Val
+				}
+			}
+		}
+	}
 }
 
 // imageHints は、画像の URL を持っていそうな拡張要素の名前の一部。フィードごとに名前も名前空間も

@@ -411,12 +411,14 @@ func TestStatusErrors(t *testing.T) {
 		status        int
 		wantTooMany   bool
 		wantTransient bool
+		wantRefusal   bool
 	}{
-		{http.StatusTooManyRequests, true, true},
-		{http.StatusServiceUnavailable, false, true},
-		{http.StatusBadGateway, false, true},
-		{http.StatusForbidden, false, false},
-		{http.StatusNotFound, false, false},
+		{http.StatusTooManyRequests, true, true, false},
+		{http.StatusServiceUnavailable, false, true, false},
+		{http.StatusBadGateway, false, true, false},
+		{http.StatusUnauthorized, false, false, true},
+		{http.StatusForbidden, false, false, true},
+		{http.StatusNotFound, false, false, false},
 	} {
 		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -429,6 +431,9 @@ func TestStatusErrors(t *testing.T) {
 			}
 			if got := isTooManyRequests(err); got != tt.wantTooMany {
 				t.Errorf("isTooManyRequests(%q) = %v, want %v", err, got, tt.wantTooMany)
+			}
+			if got := isRefusal(err); got != tt.wantRefusal {
+				t.Errorf("isRefusal(%q) = %v, want %v", err, got, tt.wantRefusal)
 			}
 			if got := isTransient(err); got != tt.wantTransient {
 				t.Errorf("isTransient(%q) = %v, want %v", err, got, tt.wantTransient)

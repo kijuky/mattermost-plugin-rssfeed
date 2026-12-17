@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"sync"
 
 	"github.com/mattermost/mattermost/server/public/plugin"
@@ -32,6 +33,19 @@ type RSSFeedPlugin struct {
 
 	// stop はプラグインの停止で閉じ、定期実行とバックフィルのループを終わらせる。
 	stop chan struct{}
+
+	// articleClient は記事ページと画像の取得に使うクライアント。nil なら設定から作る
+	// （newArticleClient）。テストがループバックのサーバーに取得させるときだけ差し替える。
+	articleClient *http.Client
+}
+
+// articleFetcher は、今の設定で記事ページと画像を取得する articleFetcher を返す。
+func (p *RSSFeedPlugin) articleFetcher(config *configuration) articleFetcher {
+	fetcher := newArticleFetcher(config)
+	if p.articleClient != nil {
+		fetcher.client = p.articleClient
+	}
+	return fetcher
 }
 
 func main() {

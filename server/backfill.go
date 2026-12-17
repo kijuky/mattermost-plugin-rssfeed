@@ -23,13 +23,17 @@ const imageBackfillMaxEntries = 500
 // 決め、これは遅延の上限を決めるだけ。
 const imageBackfillTick = 15 * time.Second
 
-// imageBackfill は、記事ページを取得できずに画像なしで作った投稿。原因は、時間が経てば解消する
-// エラー（isTransient）か、ホストが 429 後の待機時間内だったこと（hostPacer）。後で記事ページを
-// 取得し直し、投稿に画像を追加する。
+// imageBackfill は、記事ページを取得できずに、サイトのサムネイル無しで作った投稿。原因は、
+// 時間が経てば解消するエラー（isTransient）か、ホストが 429 後の待機時間内だったこと
+// （hostPacer）。投稿は画像なしか、本文の画像で代えてある。後で記事ページを取得し直し、
+// og:image か twitter:image があれば、投稿の画像をそれにする。
 type imageBackfill struct {
 	PostID string `json:"post_id"`
 	Link   string `json:"link"`
 	Host   string `json:"host"`
+	// Fallback は、投稿に代わりに出した本文の画像。無ければ空。投稿の画像がこれのままの
+	// ときだけ差し替える
+	Fallback string `json:"fallback,omitempty"`
 	// Added は投稿を作った時刻（Unix ミリ秒）
 	Added int64 `json:"added"`
 }
@@ -76,11 +80,12 @@ func withoutImageBackfill(queue []imageBackfill, postID string) []imageBackfill 
 	return kept
 }
 
-// postWithImage は、最初の添付に image を出した投稿の複製を返す。添付が無いか、既に画像が
-// あるときは false。
-func postWithImage(post *model.Post, image string) (*model.Post, bool) {
+// postWithImage は、最初の添付に image を出した投稿の複製を返す。添付が無いか、添付の画像が
+// fallback（代わりに出した本文の画像。無ければ空）と違うときは false。投稿を後から別の
+// 画像にした人の編集を上書きしないため。
+func postWithImage(post *model.Post, fallback, image string) (*model.Post, bool) {
 	attachments := post.Attachments()
-	if len(attachments) == 0 || attachments[0].ImageURL != "" {
+	if len(attachments) == 0 || attachments[0].ImageURL != fallback {
 		return nil, false
 	}
 	updated := post.Clone()
@@ -138,9 +143,10 @@ func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill, cause error) {
 	if cause != nil {
 		reason = cause.Error()
 	}
-	p.API.LogInfo("the article page cannot be fetched for now; the image will be added to the post later",
+	p.API.LogInfo("the article page cannot be fetched for now; the image of the post will be chosen again later",
 		"url", entry.Link,
 		"post_id", entry.PostID,
+		"fallback", entry.Fallback,
 		"reason", reason)
 }
 
@@ -153,9 +159,7 @@ func (p *RSSFeedPlugin) logDroppedImageBackfill(queue, kept []imageBackfill) {
 	}
 	for _, entry := range queue {
 		if !keptIDs[entry.PostID] {
-			p.API.LogWarn("gave up adding an image to a post because its article page could not be fetched in time",
-				"url", entry.Link,
-				"post_id", entry.PostID)
+			p.logBackfillGivenUp(entry, "its article page could not be fetched in time")
 		}
 	}
 }
@@ -194,7 +198,7 @@ func (p *RSSFeedPlugin) backfillImages() {
 		return
 	}
 
-	fetcher := newArticleFetcher(p.getConfiguration())
+	fetcher := p.articleFetcher(p.getConfiguration())
 	if !fetcher.fetchPages {
 		// 設定で記事ページを取得しない間は、キューの投稿を取得し直さない。24 時間を超えた
 		// ものは上で削除する
@@ -219,10 +223,7 @@ func (p *RSSFeedPlugin) backfillImages() {
 		}
 		switch {
 		case fetchErr != nil:
-			p.API.LogWarn("gave up adding an image to a post because the article page cannot be fetched",
-				"url", entry.Link,
-				"post_id", entry.PostID,
-				"error", fetchErr.Error())
+			p.logBackfillGivenUp(entry, "the article page cannot be fetched", "error", fetchErr.Error())
 		default:
 			image, rejected := fetcher.pickImage(ctx, page.images)
 			for _, err := range rejected {
@@ -232,21 +233,31 @@ func (p *RSSFeedPlugin) backfillImages() {
 			case image != "":
 				p.addImageToPost(entry, image)
 			case len(rejected) > 0:
-				p.API.LogWarn("gave up adding an image to a post because no image candidate is valid",
-					"url", entry.Link,
-					"post_id", entry.PostID)
+				p.logBackfillGivenUp(entry, "no image candidate is valid")
 			default:
 				// 記事ページが画像を示していない。画像を出さないサイトでは普通のこと
 				p.API.LogInfo("the article page names no image for a post waiting for one",
 					"url", entry.Link,
-					"post_id", entry.PostID)
+					"post_id", entry.PostID,
+					"fallback", entry.Fallback)
 			}
 		}
 		p.removeImageBackfill(entry.PostID)
 	}
 }
 
-// addImageToPost は entry の投稿に image を出す。
+// logBackfillGivenUp は、記事ページの画像をあきらめたことをログに出す。投稿を本文の画像で
+// 代えてあれば、画像は出ているので info。画像が無ければ、あるはずの画像が出ていないので warn。
+func (p *RSSFeedPlugin) logBackfillGivenUp(entry imageBackfill, reason string, keyValues ...any) {
+	keyValues = append([]any{"url", entry.Link, "post_id", entry.PostID}, keyValues...)
+	if entry.Fallback != "" {
+		p.API.LogInfo("kept the image from the item's text because "+reason, append(keyValues, "image", entry.Fallback)...)
+		return
+	}
+	p.API.LogWarn("gave up adding an image to a post because "+reason, keyValues...)
+}
+
+// addImageToPost は entry の投稿に image を出す。本文の画像で代えてあれば差し替える。
 func (p *RSSFeedPlugin) addImageToPost(entry imageBackfill, image string) {
 	post, appErr := p.API.GetPost(entry.PostID)
 	if appErr != nil {
@@ -256,7 +267,7 @@ func (p *RSSFeedPlugin) addImageToPost(entry imageBackfill, image string) {
 			"error", appErr.Error())
 		return
 	}
-	updated, ok := postWithImage(post, image)
+	updated, ok := postWithImage(post, entry.Fallback, image)
 	if !ok {
 		return
 	}
