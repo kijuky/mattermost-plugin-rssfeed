@@ -164,15 +164,25 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 			continue
 		}
 		entry.feed.posted = append(entry.feed.posted, itemKey(entry.item))
+		// 投稿するたびに保存する。途中でプラグインが止まっても（版の入れ替えなど）、投稿した
+		// 項目を次の定期実行で投稿し直さないため。
+		p.storeSeen(entry.feed)
 	}
 
+	// 1 件も投稿できなかったフィードも保存する。新しい購読で投稿しないと決めた項目を既読にし、
+	// フィードから消えたキーを maxSeen 件に切り詰めるため
 	for i := range feeds {
-		feeds[i].subscription.Seen = markPosted(feeds[i].seen, feeds[i].posted, feeds[i].feed)
-		// 古い版が保存したフィードの XML は、Seen に移したので捨てる
-		feeds[i].subscription.XML = ""
-		if err := p.updateSubscription(feeds[i].subscription); err != nil {
-			p.API.LogError("failed to store the subscription", "url", feeds[i].subscription.URL, "error", err.Error())
-		}
+		p.storeSeen(&feeds[i])
+	}
+}
+
+// storeSeen は、フィードの既読のキーと購読の状態（PagesRefused など）を KV に保存する。
+func (p *RSSFeedPlugin) storeSeen(feed *channelFeed) {
+	feed.subscription.Seen = markPosted(feed.seen, feed.posted, feed.feed)
+	// 古い版が保存したフィードの XML は、Seen に移したので捨てる
+	feed.subscription.XML = ""
+	if err := p.updateSubscription(feed.subscription); err != nil {
+		p.API.LogError("failed to store the subscription", "url", feed.subscription.URL, "error", err.Error())
 	}
 }
 
