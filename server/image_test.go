@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/mmcdole/gofeed"
@@ -186,5 +187,126 @@ func TestThumbnailURL(t *testing.T) {
 </rdf:RDF>`
 	if got := thumbnailURL(parse(t, noImage).Items[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
+	}
+}
+
+// imageServer は、パスごとに決まった答えを返す画像のサーバー。
+func imageServer(t *testing.T, hits *[]string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits = append(*hits, r.URL.Path)
+		switch r.URL.Path {
+		case "/ok.png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("png"))
+		case "/page.html":
+			// 画像の代わりに 200 で HTML を返すサイトもある
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<html></html>"))
+		case "/limited.png":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/down.png":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:image" content="/missing.png"><meta name="twitter:image" content="/ok.png"></head></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestPickImage(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	verifying := testFetcher()
+	verifying.verifyImages = true
+
+	for _, test := range []struct {
+		name         string
+		fetcher      articleFetcher
+		candidates   []string
+		want         string
+		wantHits     []string
+		wantRejected int
+	}{
+		{
+			"without verifying, the first candidate is used as it is",
+			testFetcher(), []string{"", "/missing.png", "/ok.png"},
+			"/missing.png", nil, 0,
+		},
+		{
+			"an image that answers 404 is skipped",
+			verifying, []string{"", "/missing.png", "/ok.png"},
+			"/ok.png", []string{"/missing.png", "/ok.png"}, 1,
+		},
+		{
+			"a page that is not an image is skipped",
+			verifying, []string{"/page.html", "/ok.png"},
+			"/ok.png", []string{"/page.html", "/ok.png"}, 1,
+		},
+		{
+			// 画像のサーバーが要求の多さを断っただけで、画像はある
+			"an image that answers 429 is used",
+			verifying, []string{"/limited.png", "/ok.png"},
+			"/limited.png", []string{"/limited.png"}, 0,
+		},
+		{
+			"an image that answers 5xx is used",
+			verifying, []string{"/down.png", "/ok.png"},
+			"/down.png", []string{"/down.png"}, 0,
+		},
+		{
+			"no image when none opens",
+			verifying, []string{"/missing.png", "/page.html"},
+			"", []string{"/missing.png", "/page.html"}, 2,
+		},
+	} {
+		hits = nil
+		candidates := []string{}
+		for _, candidate := range test.candidates {
+			if candidate != "" {
+				candidate = server.URL + candidate
+			}
+			candidates = append(candidates, candidate)
+		}
+		want := ""
+		if test.want != "" {
+			want = server.URL + test.want
+		}
+		image, rejected := test.fetcher.pickImage(t.Context(), candidates)
+		if image != want {
+			t.Errorf("%s: got %q, want %q", test.name, image, want)
+		}
+		if !slices.Equal(hits, test.wantHits) {
+			t.Errorf("%s: requested %q, want %q", test.name, hits, test.wantHits)
+		}
+		if len(rejected) != test.wantRejected {
+			t.Errorf("%s: rejected %v, want %d", test.name, rejected, test.wantRejected)
+		}
+	}
+}
+
+// VerifyImages がオンなら、フィードの画像が開けなければ og:image、それも開けなければ
+// twitter:image に移る。
+func TestSelectPostMediaVerifiesImages(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	fetcher := testFetcher()
+	fetcher.verifyImages = true
+
+	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="`+server.URL+`/feed-missing.png" type="image/png" length="0"/></item>
+</channel></rss>`).Items[0]
+	media, err := selectPostMedia(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL, articleFetchAttempts)
+	if err != nil {
+		t.Fatalf("selectPostMedia failed: %s", err)
+	}
+	if media.image != server.URL+"/ok.png" {
+		t.Errorf("got %q, want the twitter:image", media.image)
+	}
+	if len(media.rejectedImages) != 2 {
+		t.Errorf("rejected %v, want the feed image and the og:image", media.rejectedImages)
 	}
 }

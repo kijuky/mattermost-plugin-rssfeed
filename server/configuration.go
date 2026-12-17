@@ -22,6 +22,7 @@ type configuration struct {
 	TitleSimilarityThreshold optionalInt
 	AllowHTTP                bool
 	UserAgent                string
+	VerifyImages             bool
 
 	TranslateEndpoint string
 	TranslateAPIKey   string

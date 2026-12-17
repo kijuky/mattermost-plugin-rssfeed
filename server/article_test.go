@@ -18,6 +18,14 @@ func testFetcher() articleFetcher {
 	return articleFetcher{client: http.DefaultClient, allowHTTP: true, userAgent: userAgent()}
 }
 
+// first は画像の候補の最初のもの。無ければ空。
+func first(images []string) string {
+	if len(images) == 0 {
+		return ""
+	}
+	return images[0]
+}
+
 // shortRetryDelay は試行の間の待ちを短くし、リトライのテストが待たないようにする。
 func shortRetryDelay(t *testing.T) {
 	t.Helper()
@@ -85,8 +93,8 @@ func TestArticleFetcherFetch(t *testing.T) {
 	}
 	for pageURL, tc := range cases {
 		page, err := testFetcher().fetch(context.Background(), pageURL, articleFetchAttempts)
-		if page.image != tc.image {
-			t.Errorf("%s: got image %q, want %q", pageURL, page.image, tc.image)
+		if first(page.images) != tc.image {
+			t.Errorf("%s: got image %q, want %q", pageURL, first(page.images), tc.image)
 		}
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%s: error = %v, want error: %v", pageURL, err, tc.wantErr)
@@ -112,8 +120,8 @@ func TestArticleFetcherReadsTheDateHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.date != want || page.image != "https://example.com/og.png" {
-		t.Errorf("date %q, image %q; want %q and the og:image", page.date, page.image, want)
+	if page.date != want || first(page.images) != "https://example.com/og.png" {
+		t.Errorf("date %q, image %q; want %q and the og:image", page.date, first(page.images), want)
 	}
 	if hits != 1 {
 		t.Errorf("hits = %d, want 1", hits)
@@ -134,14 +142,14 @@ func (b *errBody) Read(p []byte) (int, error) {
 
 func TestArticleMetadataInPage(t *testing.T) {
 	plain := `<html><head><title>Item</title></head><body>text</body></html>`
-	if image, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); image != "" || icon != "" || err != nil {
-		t.Errorf("plain page: image %q, icon %q, error %v; want all empty", image, icon, err)
+	if images, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); len(images) != 0 || icon != "" || err != nil {
+		t.Errorf("plain page: images %q, icon %q, error %v; want all empty", images, icon, err)
 	}
 	if _, _, err := articleMetadataInPage(&errBody{data: "<html><head>"}, "https://example.com/a"); err == nil {
 		t.Error("body cut short before the metadata: want an error, got none")
 	}
-	image, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
-	if err != nil || image != "https://example.com/og.png" {
+	images, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
+	if image := first(images); err != nil || image != "https://example.com/og.png" {
 		t.Errorf("body cut short after the image: image %q, error %v; want the image and no error", image, err)
 	}
 }
@@ -192,8 +200,8 @@ func TestArticleMetadataInPageImage(t *testing.T) {
 			"https://example.com/a", "https://example.com/twitter.png",
 		},
 	} {
-		image, _, err := articleMetadataInPage(strings.NewReader("<html><head>"+test.page+"</head></html>"), test.pageURL)
-		if err != nil || image != test.want {
+		images, _, err := articleMetadataInPage(strings.NewReader("<html><head>"+test.page+"</head></html>"), test.pageURL)
+		if image := first(images); err != nil || image != test.want {
 			t.Errorf("%s: image %q, error %v; want %q", test.name, image, err, test.want)
 		}
 	}
@@ -220,8 +228,8 @@ func TestArticleFetcherKeepsIconWhenContextEnds(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want the deadline", err)
 	}
-	if page.image != "" {
-		t.Errorf("image = %q, want none", page.image)
+	if first(page.images) != "" {
+		t.Errorf("image = %q, want none", first(page.images))
 	}
 	if page.icon != server.URL+"/icon.png" {
 		t.Errorf("icon = %q, want the icon read before the deadline", page.icon)
@@ -247,8 +255,8 @@ func TestArticleFetcherRetriesRateLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetch failed: %s", err)
 	}
-	if page.image != "https://example.com/og.png" {
-		t.Errorf("got %q, want the image of the page after the rate limits passed", page.image)
+	if first(page.images) != "https://example.com/og.png" {
+		t.Errorf("got %q, want the image of the page after the rate limits passed", first(page.images))
 	}
 	if hits != 3 {
 		t.Errorf("hits = %d, want 3", hits)
@@ -266,7 +274,7 @@ func TestArticleFetcherGivesUpAfterAttempts(t *testing.T) {
 	defer server.Close()
 
 	if page, err := testFetcher().fetch(context.Background(), server.URL, articleFetchAttempts); err == nil {
-		t.Errorf("expected an error from the server failures, got image %q", page.image)
+		t.Errorf("expected an error from the server failures, got image %q", first(page.images))
 	}
 	if hits != articleFetchAttempts {
 		t.Errorf("hits = %d, want %d", hits, articleFetchAttempts)
@@ -365,7 +373,7 @@ func TestArticleFetcherDoesNotRetryOtherStatuses(t *testing.T) {
 	defer server.Close()
 
 	if page, err := testFetcher().fetch(context.Background(), server.URL, articleFetchAttempts); err == nil {
-		t.Errorf("expected an error, got image %q", page.image)
+		t.Errorf("expected an error, got image %q", first(page.images))
 	}
 	if hits != 1 {
 		t.Errorf("hits = %d, want 1: a status that is neither 429 nor 5xx is not fetched again", hits)

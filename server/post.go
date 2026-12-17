@@ -54,6 +54,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		return appErr
 	}
 
+	for _, rejected := range media.rejectedImages {
+		p.API.LogInfo("an image did not open; tried the next one", "url", article.Link, "error", rejected.Error())
+	}
 	switch {
 	case media.image != "":
 	case deferred:

@@ -175,7 +175,8 @@ func (p *RSSFeedPlugin) backfillImages() {
 		if _, _, ok := p.pacer.reserve(entry.Host, time.Now()); !ok {
 			continue
 		}
-		page, fetchErr := fetcher.fetch(context.Background(), entry.Link, 1)
+		ctx := context.Background()
+		page, fetchErr := fetcher.fetch(ctx, entry.Link, 1)
 		if p.pacer.record(entry.Host, fetchErr, time.Now()) {
 			continue
 		}
@@ -183,8 +184,16 @@ func (p *RSSFeedPlugin) backfillImages() {
 			// 後の巡回で試し直す
 			continue
 		}
-		if fetchErr == nil && page.image != "" {
-			p.addImageToPost(entry, page.image)
+		image := ""
+		if fetchErr == nil {
+			var rejected []error
+			image, rejected = fetcher.pickImage(ctx, page.images)
+			for _, err := range rejected {
+				p.API.LogInfo("an image did not open; tried the next one", "url", entry.Link, "error", err.Error())
+			}
+		}
+		if image != "" {
+			p.addImageToPost(entry, image)
 		} else {
 			p.API.LogInfo("no image found for a post waiting for one",
 				"url", entry.Link,

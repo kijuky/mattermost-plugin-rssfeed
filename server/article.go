@@ -38,8 +38,9 @@ func articleBackoff(attempt int) time.Duration {
 
 // articlePage は記事ページから読んだもの。
 type articlePage struct {
-	// image は og:image、無ければ twitter:image の URL
-	image string
+	// images は記事ページが示す画像の URL。og:image、twitter:image の順で、書かれていない
+	// ものは入らない
+	images []string
 	// icon は link rel="icon" などの URL
 	icon string
 	// date は応答の Date ヘッダー。フィードが時刻を持たない記事の時刻に使う
@@ -52,13 +53,16 @@ type articleFetcher struct {
 	client    *http.Client
 	allowHTTP bool
 	userAgent string
+	// verifyImages が立っていれば、画像の候補を実際に取得し、開けるものだけを使う
+	verifyImages bool
 }
 
 func newArticleFetcher(config *configuration) articleFetcher {
 	return articleFetcher{
-		client:    newArticleClient(config.AllowHTTP),
-		allowHTTP: config.AllowHTTP,
-		userAgent: config.fetchUserAgent(),
+		client:       newArticleClient(config.AllowHTTP),
+		allowHTTP:    config.AllowHTTP,
+		userAgent:    config.fetchUserAgent(),
+		verifyImages: config.VerifyImages,
 	}
 }
 
@@ -124,11 +128,11 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
-	image, icon, err := articleMetadataInPage(resp.Body, finalURL)
+	images, icon, err := articleMetadataInPage(resp.Body, finalURL)
 	if !allowedURL(icon, f.allowHTTP) {
 		icon = ""
 	}
-	page := articlePage{image: image, icon: icon, date: resp.Header.Get("Date")}
+	page := articlePage{images: images, icon: icon, date: resp.Header.Get("Date")}
 	if err != nil {
 		// 本文が途中で切れた。接続が途中で切れるのは 429 や 5xx と同じく一時的なことが多い
 		return articlePage{icon: icon}, true, err
@@ -137,32 +141,31 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 }
 
 // articleMetadataInPage は本文から画像と icon を探し、絶対 URL で返す。画像は og:image、
-// 無ければ twitter:image。相対 URL は、ページに base 要素があればその href から、無ければ
+// twitter:image の順で、書かれているものだけを返す。相対 URL は、ページに base 要素があればその href から、無ければ
 // pageURL から解決する。画像を見つける前に読み込みが失敗したときはエラーを返す。head が途中で
 // 切れたページを「画像の無いページ」と取り違えると、画像の無い投稿が何の跡も残さないため。
 // 画像を見つけた後の失敗は関係ないので捨てる。
-func articleMetadataInPage(body io.Reader, pageURL string) (string, string, error) {
+func articleMetadataInPage(body io.Reader, pageURL string) ([]string, string, error) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxArticleBody))
 	var ogImage, twitterImage, icon, base string
-	result := func(err error) (string, string, error) {
+	result := func(err error) ([]string, string, error) {
 		baseURL := pageURL
 		if base != "" {
 			baseURL = absoluteURL(pageURL, base)
 		}
-		image := ogImage
-		if image == "" {
-			image = twitterImage
-		}
-		if image != "" {
-			image = absoluteURL(baseURL, image)
+		var images []string
+		for _, image := range []string{ogImage, twitterImage} {
+			if image != "" {
+				images = append(images, absoluteURL(baseURL, image))
+			}
 		}
 		if icon != "" {
 			icon = absoluteURL(baseURL, icon)
 		}
-		if image != "" {
+		if len(images) > 0 {
 			err = nil
 		}
-		return image, icon, err
+		return images, icon, err
 	}
 	for {
 		switch tokenizer.Next() {
@@ -238,6 +241,62 @@ func linkIcon(token html.Token) string {
 		}
 	}
 	return ""
+}
+
+// imageCheckTimeout は画像 1 枚を確かめる上限。
+const imageCheckTimeout = 10 * time.Second
+
+// pickImage は candidates の順に、使う画像を選ぶ。verifyImages が立っていなければ最初の
+// 候補を、立っていれば開けた最初の候補を返す。rejected は開けなかった候補と、その理由。
+func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (image string, rejected []error) {
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if !f.verifyImages {
+			return candidate, rejected
+		}
+		err := f.checkImage(ctx, candidate)
+		if err == nil {
+			return candidate, rejected
+		}
+		rejected = append(rejected, fmt.Errorf("%s: %w", candidate, err))
+	}
+	return "", rejected
+}
+
+// checkImage は imageURL を取得し、画像が返るかを確かめる。2xx で Content-Type が image/
+// なら開けるとする。429 と 5xx も開けるとする。画像のサーバーが要求の多さを断ったか、一時的に
+// 壊れているだけで、画像が無いわけではない。応答の本文は読まない。
+func (f articleFetcher) checkImage(ctx context.Context, imageURL string) error {
+	parsedURL, err := url.Parse(imageURL)
+	if err != nil || !isAllowedHTTPURL(parsedURL, true) {
+		return errors.New("not an http or https URL")
+	}
+	ctx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", f.userAgent)
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+		return nil
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return fmt.Errorf("answered %s", resp.Status)
+	}
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "image/") {
+		return fmt.Errorf("answered %q, not an image", contentType)
+	}
+	return nil
 }
 
 // statusError は、記事ページが 2xx 以外で答えたこと。

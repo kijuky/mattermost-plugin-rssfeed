@@ -16,32 +16,32 @@ type postMedia struct {
 	image string
 	icon  string
 	date  string
+	// rejectedImages は、開けなかったので使わなかった画像の候補と理由（VerifyImages）
+	rejectedImages []error
 }
 
 // selectPostMedia は投稿の画像とアイコンを選ぶ。画像は、フィードが項目に付けた画像、無ければ
-// 記事ページの og:image、それも無ければ twitter:image を使う。アイコンは記事ページのものを
-// 使い、無ければサイトの /favicon.ico にする。
+// 記事ページの og:image、それも無ければ twitter:image を使う。VerifyImages がオンなら、
+// 候補を実際に取得し、開けなかったものは飛ばす。アイコンは記事ページのものを使い、無ければ
+// サイトの /favicon.ico にする。
 //
 // 記事ページは最大 attempts 回読む。0 なら読まず、フィードだけから選ぶ（サイトに要求を
 // 控えるよう言われたとき。hostPacer を参照）。記事ページを読めなかったときも、フィードから
 // 選べたものは返し、エラーはログのために返す。
 func selectPostMedia(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string, attempts int) (postMedia, error) {
-	media := postMedia{
-		image: thumbnailURL(item, feedURL),
-		icon:  feedIconURL(feedLink, fetcher.allowHTTP),
-	}
+	media := postMedia{icon: feedIconURL(feedLink, fetcher.allowHTTP)}
+	candidates := []string{thumbnailURL(item, feedURL)}
 	var pageErr error
 	if attempts > 0 && allowedURL(item.Link, fetcher.allowHTTP) {
 		page, err := fetcher.fetch(ctx, item.Link, attempts)
 		pageErr = err
-		if media.image == "" {
-			media.image = page.image
-		}
+		candidates = append(candidates, page.images...)
 		if page.icon != "" {
 			media.icon = page.icon
 		}
 		media.date = page.date
 	}
+	media.image, media.rejectedImages = fetcher.pickImage(ctx, candidates)
 	return media, pageErr
 }
 
