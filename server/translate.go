@@ -37,8 +37,8 @@ type detectedLanguage struct {
 	Confidence float64 `json:"confidence"`
 }
 
-// translation は訳文と、サービスが判定した原文の言語。判定した言語は source が "auto" の
-// ときだけ入る。
+// translation は訳文と、サービスが判定した原文の言語。判定した言語は source が "auto" で、
+// サービスが言語を判定できたときだけ入る。
 type translation struct {
 	text     string
 	language string
@@ -82,7 +82,10 @@ func translate(ctx context.Context, endpoint, apiKey, source, target, format, te
 		return translation{}, fmt.Errorf("translate returned an empty translation")
 	}
 	translated := translation{text: result.TranslatedText}
-	if result.DetectedLanguage != nil {
+	// LibreTranslate は、文章の無い原文（画像の HTML や URL だけなど）の言語を判定できない
+	// とき、en を confidence 0 で返す。これを英語として扱うと、日本語の見出しを英語として
+	// 訳して壊す。判定できたときの confidence は、短い文でも 86〜100 だった。
+	if result.DetectedLanguage != nil && result.DetectedLanguage.Confidence > 0 {
 		translated.language = result.DetectedLanguage.Language
 	}
 	return translated, nil
@@ -111,15 +114,21 @@ func needsTranslation(feedLanguage, target string) bool {
 // サービスが壊れていても投稿は止めない。
 //
 // 言語を書いていないフィードでは、本文を先に訳し、サービスが本文で判定した言語でタイトルを
-// 訳す。漢字の多い短い見出しは、それだけでは英語と判定されることがあり（confidence 0）、
-// 日本語の見出しが英語として訳されて壊れる。長い本文なら判定が当たる。本文が訳す先と同じ
-// 言語なら、タイトルも本文も元のままにする。
+// 訳す。漢字の多い短い見出しは、それだけでは英語と判定されることがあり、日本語の見出しが
+// 英語として訳されて壊れる。長い本文なら判定が当たる。判定が訳す先と同じ言語なら、元のまま
+// にする。
+//
+// 本文で言語を判定できなかったとき（文章の無い本文）は、本文を元のままにし、タイトルで
+// 判定する。タイトルでも判定できなければ、タイトルも元のままにする。
 func (p *RSSFeedPlugin) translateItem(ctx context.Context, config *configuration, feed *gofeed.Feed, title, body string) (string, string) {
 	source := primaryLanguage(feed.Language)
 	if source == "" {
 		source = "auto"
 	}
 	target := strings.TrimSpace(config.TranslateTarget)
+	isTarget := func(language string) bool {
+		return primaryLanguage(language) == primaryLanguage(target)
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, translateTimeout)
 	defer cancel()
@@ -131,20 +140,26 @@ func (p *RSSFeedPlugin) translateItem(ctx context.Context, config *configuration
 		switch {
 		case err != nil:
 			p.API.LogError(fmt.Sprintf("failed to translate the text of %s: %s", feed.Link, err.Error()))
-		case translated.language != "" && primaryLanguage(translated.language) == primaryLanguage(target):
+		case source != "auto":
+			body = translated.text
+		case translated.language == "":
+			// 本文で言語を判定できなかった。本文は元のままにし、タイトルで判定する
+		case isTarget(translated.language):
 			// 訳す先と同じ言語のフィード。サービスは原文をそのまま返すが、手を加えさせない
 			return title, body
 		default:
 			body = translated.text
-			if translated.language != "" {
-				source = translated.language
-			}
+			source = translated.language
 		}
 	}
 
-	if translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "text", title); err != nil {
+	translated, err := translate(ctx, config.TranslateEndpoint, config.TranslateAPIKey, source, target, "text", title)
+	switch {
+	case err != nil:
 		p.API.LogError(fmt.Sprintf("failed to translate the title of %s: %s", feed.Link, err.Error()))
-	} else {
+	case source == "auto" && (translated.language == "" || isTarget(translated.language)):
+		// タイトルでも言語を判定できないか、訳す先と同じ言語だった
+	default:
 		title = translated.text
 	}
 
