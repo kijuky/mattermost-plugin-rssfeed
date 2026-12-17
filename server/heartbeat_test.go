@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 func TestHeartbeatDuration(t *testing.T) {
@@ -45,17 +45,16 @@ func TestHeartbeatDuration(t *testing.T) {
 
 // 2 つのフィードの項目は時間で入り組み、フィードごとに集められる。
 func TestSortPending(t *testing.T) {
-	day := func(d int) *time.Time {
-		at := time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC)
-		return &at
+	day := func(d int) time.Time {
+		return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC)
 	}
 
 	pending := []pendingItem{
-		{item: &gofeed.Item{Title: "A-dec-3", PublishedParsed: day(3)}},
+		{item: &gofeed.Item{Title: "A-dec-3", Published: day(3)}},
 		{item: &gofeed.Item{Title: "A-no-date"}},
-		{item: &gofeed.Item{Title: "B-dec-1", PublishedParsed: day(1)}},
-		{item: &gofeed.Item{Title: "B-dec-4", PublishedParsed: day(4)}},
-		{item: &gofeed.Item{Title: "B-dec-2", PublishedParsed: day(2)}},
+		{item: &gofeed.Item{Title: "B-dec-1", Published: day(1)}},
+		{item: &gofeed.Item{Title: "B-dec-4", Published: day(4)}},
+		{item: &gofeed.Item{Title: "B-dec-2", Published: day(2)}},
 		{item: &gofeed.Item{Title: "B-no-date"}},
 	}
 

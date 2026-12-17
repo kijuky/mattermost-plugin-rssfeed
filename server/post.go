@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 // createBotPost は購読のフィードの項目を 1 件投稿する。記事ページの取得を断られたら、購読に
@@ -37,7 +37,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, subscription *Subscri
 					Title:      encodeAttachmentText(title),
 					TitleLink:  article.Link,
 					Text:       text,
-					Timestamp:  item.Published,
+					Timestamp:  item.PublishedRaw,
 					AuthorName: encodeAttachmentText(feed.Title),
 					AuthorLink: feed.Link,
 					AuthorIcon: media.icon,

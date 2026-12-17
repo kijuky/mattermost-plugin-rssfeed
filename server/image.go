@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"maps"
 	"net/url"
-	"slices"
 	"strings"
 
-	"github.com/mmcdole/gofeed"
-	ext "github.com/mmcdole/gofeed/extensions"
+	"github.com/mmcdole/gofeed/v2"
+	"github.com/mmcdole/gofeed/v2/ext"
 	"golang.org/x/net/html"
 )
 
@@ -128,43 +126,41 @@ func feedImage(item *gofeed.Item) string {
 			return image
 		}
 	}
-	if item.Image != nil {
-		return item.Image.URL
-	}
-	return ""
+	return item.Image.URL
 }
 
-// extensionImage は、名前に hint を含む最初の拡張要素の URL を返す。名前空間の接頭辞は
-// フィードごとに違うのですべてたどる。Go の map の順序に結果が左右されないよう、接頭辞も
-// 要素名も並べてからたどる。
+// extensionImage は、名前に hint を含む最初の拡張要素の URL を文書の順に探して返す。名前空間の
+// 接頭辞はフィードごとに違うのですべてたどる。名前空間の無い要素は拡張ではないので、子として
+// 含まれるときだけ見る。
 func extensionImage(extensions ext.Extensions, hint string) string {
-	for _, prefix := range slices.Sorted(maps.Keys(extensions)) {
-		if image := elementsImage(extensions[prefix], hint); image != "" {
+	for _, element := range extensions {
+		if element.Space == "" && element.Prefix == "" {
+			continue
+		}
+		if image := elementImage(element, hint); image != "" {
 			return image
 		}
 	}
 	return ""
 }
 
-func elementsImage(elements map[string][]ext.Extension, hint string) string {
-	for _, name := range slices.Sorted(maps.Keys(elements)) {
-		for _, element := range elements[name] {
-			if strings.Contains(strings.ToLower(name), hint) {
-				if image := extensionURL(element); image != "" {
-					return image
-				}
-			}
-			if image := elementsImage(element.Children, hint); image != "" {
-				return image
-			}
+func elementImage(element ext.Element, hint string) string {
+	if strings.Contains(strings.ToLower(element.Name), hint) {
+		if image := extensionURL(element); image != "" {
+			return image
+		}
+	}
+	for _, child := range element.Children {
+		if image := elementImage(child, hint); image != "" {
+			return image
 		}
 	}
 	return ""
 }
 
 // extensionURL は、拡張要素が url 属性か本文に持つ URL を返す。
-func extensionURL(element ext.Extension) string {
-	if u := element.Attrs["url"]; u != "" {
+func extensionURL(element ext.Element) string {
+	if u := element.AttrValue("url"); u != "" {
 		return u
 	}
 	return element.Value

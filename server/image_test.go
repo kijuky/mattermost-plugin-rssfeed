@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 func TestSelectPostMediaImage(t *testing.T) {
@@ -36,7 +36,7 @@ func TestSelectPostMediaImage(t *testing.T) {
 		source := `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><link>` + server.URL + path + `</link>` + body + `</item>
 </channel></rss>`
-		return parse(t, source).Items[0]
+		return itemsOf(parse(t, source))[0]
 	}
 	descriptionWithImage := `<description><![CDATA[<p><img src="https://example.com/desc.png" width="60" height="60" align="left" />Text</p>]]></description>`
 	enclosure := `<enclosure url="https://example.com/enclosure.png" type="image/png" length="0"/>`
@@ -84,9 +84,9 @@ func TestSelectPostMediaImage(t *testing.T) {
 		},
 		{
 			"the image in the item's text is used without a link",
-			parse(t, `<rss version="2.0"><channel><title>Example</title>
+			itemsOf(parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title>`+descriptionWithImage+`</item>
-</channel></rss>`).Items[0], "https://example.com/desc.png", false, 0, false,
+</channel></rss>`))[0], "https://example.com/desc.png", false, 0, false,
 		},
 	}
 	for _, c := range cases {
@@ -111,7 +111,7 @@ func TestSelectPostMediaWithoutAttemptsDoesNotFetch(t *testing.T) {
 		requests++
 	}))
 	defer server.Close()
-	item := parse(t, rss1Feed).Items[0]
+	item := itemsOf(parse(t, rss1Feed))[0]
 	item.Link = server.URL + "/article"
 	media, err := selectPostMedia(t.Context(), testFetcher(), item, server.URL+"/feed.xml", server.URL, 0)
 	if err != nil || media.image != "" || requests != 0 {
@@ -191,12 +191,12 @@ func TestThumbnailURL(t *testing.T) {
 	}
 
 	for name, source := range feeds {
-		if got := thumbnailURL(parse(t, source).Items[0], "https://example.com/feed.xml"); got != "https://example.com/thumb.png" {
+		if got := thumbnailURL(itemsOf(parse(t, source))[0], "https://example.com/feed.xml"); got != "https://example.com/thumb.png" {
 			t.Errorf("%s: unexpected thumbnail %q", name, got)
 		}
 	}
 
-	if got := thumbnailURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
+	if got := thumbnailURL(itemsOf(parse(t, rss1Feed))[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
 	}
 
@@ -205,7 +205,7 @@ func TestThumbnailURL(t *testing.T) {
 <channel rdf:about="https://example.com/"><title>Example</title><link>https://example.com/</link></channel>
 <item rdf:about="https://example.com/1"><title>Item</title><link>https://example.com/1</link><other:link>https://example.com/thumb.png</other:link></item>
 </rdf:RDF>`
-	if got := thumbnailURL(parse(t, noImage).Items[0], "https://example.com/feed.xml"); got != "" {
+	if got := thumbnailURL(itemsOf(parse(t, noImage))[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
 	}
 }
@@ -350,9 +350,9 @@ func TestSelectPostMediaVerifiesImages(t *testing.T) {
 	fetcher := testFetcher()
 	fetcher.verifyImages = true
 
-	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+	item := itemsOf(parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="`+server.URL+`/feed-missing.png" type="image/png" length="0"/></item>
-</channel></rss>`).Items[0]
+</channel></rss>`))[0]
 	media, err := selectPostMedia(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL, articleFetchAttempts)
 	if err != nil {
 		t.Fatalf("selectPostMedia failed: %s", err)
@@ -432,9 +432,9 @@ func TestReadArticleWithoutFetchingPages(t *testing.T) {
 	p := &RSSFeedPlugin{pacer: newHostPacer()}
 	fetcher := testFetcher()
 	fetcher.fetchPages = false
-	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+	item := itemsOf(parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="https://example.com/feed.png" type="image/png" length="0"/></item>
-</channel></rss>`).Items[0]
+</channel></rss>`))[0]
 
 	media, host, deferred, err := p.readArticle(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL)
 	if err != nil || deferred || host != "" || requests != 0 {

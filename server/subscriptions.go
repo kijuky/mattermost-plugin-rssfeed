@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/mmcdole/gofeed/v2"
 )
 
 // subscriptionsKey は購読の一覧を入れる KV のキー。
@@ -29,7 +31,7 @@ func (s *Subscription) seenKeys() ([]string, error) {
 		return s.Seen, nil
 	}
 
-	feed, err := newFeedParser().ParseString(s.XML)
+	feed, err := gofeed.ParseString(s.XML)
 	if err != nil {
 		return nil, err
 	}

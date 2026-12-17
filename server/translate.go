@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 // translateTimeout は 1 件の項目（タイトルと本文）の翻訳の上限。

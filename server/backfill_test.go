@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 func TestPruneImageBackfill(t *testing.T) {
@@ -168,7 +168,7 @@ func TestBackfillReplacesTheFallbackImage(t *testing.T) {
 </channel></rss>`).Items
 
 	for _, item := range items {
-		if err := p.createBotPost(t.Context(), &Subscription{ChannelID: "channel", URL: server.URL + "/rss.xml"}, feed, item); err != nil {
+		if err := p.createBotPost(t.Context(), &Subscription{ChannelID: "channel", URL: server.URL + "/rss.xml"}, feed, &item); err != nil {
 			t.Fatal(err)
 		}
 	}
