@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/mmcdole/gofeed"
@@ -72,8 +73,8 @@ func TestTranslate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("translate failed: %s", err)
 	}
-	if got != " translated" {
-		t.Errorf("got %q, want %q", got, " translated")
+	if got.text != " translated" {
+		t.Errorf("got %q, want %q", got.text, " translated")
 	}
 
 	want := translateRequest{Q: "hello", Source: "en", Target: "ja", Format: "text", APIKey: "secret"}
@@ -90,43 +91,122 @@ func TestTranslateError(t *testing.T) {
 	}
 }
 
-// echoServer は受け取った文をそのまま訳文として返し、要求の数を数える。
-func echoServer(t *testing.T) (*httptest.Server, *int) {
-	t.Helper()
-	requests := 0
+func TestTranslateDetectedLanguage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		var received translateRequest
-		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
-			t.Errorf("failed to decode the request: %s", err)
-		}
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(translateResponse{TranslatedText: "translated: " + received.Q})
+		json.NewEncoder(w).Encode(translateResponse{
+			TranslatedText:   "訳",
+			DetectedLanguage: &detectedLanguage{Language: "en", Confidence: 100},
+		})
 	}))
 	t.Cleanup(server.Close)
-	return server, &requests
+
+	got, err := translate(context.Background(), server.URL, "", "auto", "ja", "text", "hello")
+	if err != nil {
+		t.Fatalf("translate failed: %s", err)
+	}
+	if got.language != "en" {
+		t.Errorf("got the detected language %q, want %q", got.language, "en")
+	}
+}
+
+// echoServer は受け取った文に印を付けて訳文として返し、受け取った要求を順に残す。source が
+// "auto" の要求には、detected を判定した言語として返す。status が 200 でなければ、本文
+// （format が "html"）の要求にだけ status を返す。
+func echoServer(t *testing.T, detected string, status int) (*httptest.Server, *[]translateRequest) {
+	t.Helper()
+	var received []translateRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request translateRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("failed to decode the request: %s", err)
+		}
+		received = append(received, request)
+		if request.Format == "html" && status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		response := translateResponse{TranslatedText: "translated: " + request.Q}
+		if request.Source == "auto" {
+			response.DetectedLanguage = &detectedLanguage{Language: detected, Confidence: 100}
+		}
+		json.NewEncoder(w).Encode(response)
+	}))
+	t.Cleanup(server.Close)
+	return server, &received
+}
+
+// sources は要求の原文（q）と言語（source）を並べる。
+func sources(requests []translateRequest) []string {
+	got := []string{}
+	for _, request := range requests {
+		got = append(got, request.Q+"/"+request.Source)
+	}
+	return got
 }
 
 func TestTranslateItem(t *testing.T) {
-	server, requests := echoServer(t)
-	p := &RSSFeedPlugin{}
-	config := &configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"}
-	feed := &gofeed.Feed{}
+	for _, test := range []struct {
+		name         string
+		feedLanguage string
+		detected     string
+		status       int
+		title, body  string
+		wantTitle    string
+		wantBody     string
+		wantRequests []string
+	}{
+		{
+			name:         "言語を書いた外国語のフィードは、その言語で両方を訳す",
+			feedLanguage: "en-us", status: http.StatusOK,
+			title: "Title", body: "<p>Text</p>",
+			wantTitle: "translated: Title", wantBody: "translated: <p>Text</p>",
+			wantRequests: []string{"<p>Text</p>/en", "Title/en"},
+		},
+		{
+			name:     "言語の無いフィードは、本文で判定した言語でタイトルを訳す",
+			detected: "en", status: http.StatusOK,
+			title: "Title", body: "<p>Text</p>",
+			wantTitle: "translated: Title", wantBody: "translated: <p>Text</p>",
+			wantRequests: []string{"<p>Text</p>/auto", "Title/en"},
+		},
+		{
+			// 漢字の多い短い見出しは、それだけでは英語と判定され、訳されて壊れる
+			name:     "言語の無いフィードの本文が訳す先の言語なら、タイトルも本文も訳さない",
+			detected: "ja", status: http.StatusOK,
+			title: "羽田航空機衝突事故 運安委検証結果", body: "<p>運輸安全委員会が当時の状況を再現しました。</p>",
+			wantTitle: "羽田航空機衝突事故 運安委検証結果", wantBody: "<p>運輸安全委員会が当時の状況を再現しました。</p>",
+			wantRequests: []string{"<p>運輸安全委員会が当時の状況を再現しました。</p>/auto"},
+		},
+		{
+			// 要約がタイトルの繰り返しの項目には、訳す本文が残らない
+			name:     "本文が空なら、タイトルの言語はサービスが判定する",
+			detected: "en", status: http.StatusOK,
+			title: "Title", body: "",
+			wantTitle: "translated: Title", wantBody: "",
+			wantRequests: []string{"Title/auto"},
+		},
+		{
+			name:     "本文を訳せなければ、本文は元のままにし、タイトルの言語はサービスが判定する",
+			detected: "en", status: http.StatusInternalServerError,
+			title: "Title", body: "<p>Text</p>",
+			wantTitle: "translated: Title", wantBody: "<p>Text</p>",
+			wantRequests: []string{"<p>Text</p>/auto", "Title/auto"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, received := echoServer(t, test.detected, test.status)
+			p := &RSSFeedPlugin{}
+			p.SetAPI(&fakeKV{})
+			config := &configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"}
+			feed := &gofeed.Feed{Language: test.feedLanguage}
 
-	title, body := p.translateItem(context.Background(), config, feed, "Title", "<p>Text</p>")
-	if title != "translated: Title" || body != "translated: <p>Text</p>" {
-		t.Errorf("got %q, %q; want both parts translated", title, body)
-	}
-	if *requests != 2 {
-		t.Errorf("the service was asked %d times, want 2", *requests)
-	}
-
-	// 要約がタイトルの繰り返しの項目には、訳す本文が残らない
-	title, body = p.translateItem(context.Background(), config, feed, "Title", "")
-	if title != "translated: Title" || body != "" {
-		t.Errorf("got %q, %q; want only the title translated", title, body)
-	}
-	if *requests != 3 {
-		t.Errorf("the service was asked %d times, want 3", *requests)
+			title, body := p.translateItem(context.Background(), config, feed, test.title, test.body)
+			if title != test.wantTitle || body != test.wantBody {
+				t.Errorf("got %q, %q; want %q, %q", title, body, test.wantTitle, test.wantBody)
+			}
+			if got := sources(*received); !slices.Equal(got, test.wantRequests) {
+				t.Errorf("the service received %q, want %q", got, test.wantRequests)
+			}
+		})
 	}
 }
