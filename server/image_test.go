@@ -21,6 +21,8 @@ func TestSelectPostMediaImage(t *testing.T) {
 			w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
 		case "/twitter":
 			w.Write([]byte(`<html><head><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
+		case "/plain":
+			w.Write([]byte(`<html><head><title>no image</title></head></html>`))
 		default:
 			http.NotFound(w, r)
 			return
@@ -39,37 +41,52 @@ func TestSelectPostMediaImage(t *testing.T) {
 	descriptionWithImage := `<description><![CDATA[<p><img src="https://example.com/desc.png" width="60" height="60" align="left" />Text</p>]]></description>`
 	enclosure := `<enclosure url="https://example.com/enclosure.png" type="image/png" length="0"/>`
 
+	contentWithImage := `<content:encoded xmlns:content="http://purl.org/rss/1.0/modules/content/"><![CDATA[<img src="/books/images/cover.jpeg" />]]></content:encoded>`
+
 	cases := []struct {
-		name     string
-		item     *gofeed.Item
-		want     string
-		wantHits int
-		wantErr  bool
+		name          string
+		item          *gofeed.Item
+		want          string
+		wantThumbnail bool
+		wantHits      int
+		wantErr       bool
 	}{
 		{
 			"the feed image is preferred over the article page",
-			itemWithLink("/article", descriptionWithImage+enclosure), "https://example.com/enclosure.png", 1, false,
+			itemWithLink("/article", descriptionWithImage+enclosure), "https://example.com/enclosure.png", true, 1, false,
 		},
 		{
-			// 項目の HTML の画像は使わない。フィードは記事の写真より前に著者のアバターや
-			// サイトのアイコンを置くことが多い
-			"the og:image is used when the feed names no image",
-			itemWithLink("/article", descriptionWithImage), "https://example.com/og.png", 1, false,
+			// 本文の画像は、サイトがサムネイルとして用意したものかは分からない
+			"the og:image is preferred over the image in the item's text",
+			itemWithLink("/article", descriptionWithImage), "https://example.com/og.png", true, 1, false,
 		},
 		{
 			"the twitter:image is used when the page has no og:image",
-			itemWithLink("/twitter", ""), "https://example.com/twitter.png", 1, false,
+			itemWithLink("/twitter", descriptionWithImage), "https://example.com/twitter.png", true, 1, false,
 		},
 		{
-			// 記事ページを読めなければ画像は無い。ログのためにエラーを返す
-			"no image when the article page cannot be read",
-			itemWithLink("/missing", descriptionWithImage), "", 0, true,
+			"the image in the item's text is used when the page names none",
+			itemWithLink("/plain", descriptionWithImage), "https://example.com/desc.png", false, 1, false,
 		},
 		{
-			"no image without a feed image and a link",
+			// 全文（content）を要約より先に見る。相対パスはフィードの URL から解決する
+			"the image in the content comes before the one in the description",
+			itemWithLink("/plain", descriptionWithImage+contentWithImage), "https://example.com/books/images/cover.jpeg", false, 1, false,
+		},
+		{
+			// 記事ページを読めなくても本文の画像は使える。ログのためにエラーを返す
+			"the image in the item's text is used when the article page cannot be read",
+			itemWithLink("/missing", descriptionWithImage), "https://example.com/desc.png", false, 0, true,
+		},
+		{
+			"no image when nothing names one",
+			itemWithLink("/plain", ""), "", false, 1, false,
+		},
+		{
+			"the image in the item's text is used without a link",
 			parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title>`+descriptionWithImage+`</item>
-</channel></rss>`).Items[0], "", 0, false,
+</channel></rss>`).Items[0], "https://example.com/desc.png", false, 0, false,
 		},
 	}
 	for _, c := range cases {
@@ -78,8 +95,8 @@ func TestSelectPostMediaImage(t *testing.T) {
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: error = %v, wantErr %t", c.name, err, c.wantErr)
 		}
-		if media.image != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, media.image, c.want)
+		if media.image != c.want || media.thumbnail != c.wantThumbnail {
+			t.Errorf("%s: got %q (thumbnail %t), want %q (thumbnail %t)", c.name, media.image, media.thumbnail, c.want, c.wantThumbnail)
 		}
 		if articleHits != c.wantHits {
 			t.Errorf("%s: article page requests = %d, want %d", c.name, articleHits, c.wantHits)

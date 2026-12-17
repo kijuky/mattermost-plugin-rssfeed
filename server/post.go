@@ -18,7 +18,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	// リンクは変えない。既読のキー（itemKey）が変わるため。
 	article := *item
 	article.Link = articleLink(feedURL, item.Link, config.AllowHTTP)
-	media, host, deferred, mediaErr := p.readArticle(ctx, newArticleFetcher(config), &article, feedURL, feed.Link)
+	media, host, deferred, mediaErr := p.readArticle(ctx, p.articleFetcher(config), &article, feedURL, feed.Link)
 
 	post := &model.Post{
 		UserId:    p.botUserID,
@@ -54,18 +54,21 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		p.API.LogInfo("an image candidate is not valid; tried the next one", "url", article.Link, "error", rejected.Error())
 	}
 	switch {
+	case deferred && !media.thumbnail:
+		// 記事ページの og:image と twitter:image をまだ見ていない。本文の画像で代えたか、
+		// 画像なしで投稿してあり、後で選び直す
+		p.queueImageBackfill(imageBackfill{
+			PostID:   created.Id,
+			Link:     article.Link,
+			Host:     host,
+			Fallback: media.image,
+			Added:    created.CreateAt,
+		}, mediaErr)
 	case media.image != "":
 		if mediaErr != nil {
-			// 画像はフィードにあったが、記事ページのアイコンと日付は取れなかった
+			// 画像はあるが、記事ページのアイコンと日付は取れなかった
 			p.API.LogWarn("failed to fetch the article page", "url", article.Link, "error", mediaErr.Error())
 		}
-	case deferred:
-		p.queueImageBackfill(imageBackfill{
-			PostID: created.Id,
-			Link:   article.Link,
-			Host:   host,
-			Added:  created.CreateAt,
-		}, mediaErr)
 	case mediaErr != nil:
 		p.API.LogWarn("posted an item without an image because the article page cannot be fetched",
 			"url", article.Link,
@@ -76,7 +79,7 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			"url", article.Link,
 			"feed", feedURL)
 	case !config.fetchArticlePages():
-		// 設定で記事ページを取得しないので、画像はフィードのものしか無い
+		// 設定で記事ページを取得しないので、画像はフィードと本文のものしか無い
 		p.API.LogInfo("posted an item without an image because the feed names none and article pages are not fetched",
 			"url", article.Link,
 			"feed", feedURL)
@@ -109,7 +112,8 @@ func (p *RSSFeedPlugin) postContent(ctx context.Context, config *configuration, 
 }
 
 // readArticle は記事ページを取得し、投稿の画像とアイコンを選ぶ。次の場合は deferred を返す。
-// 呼んだ側は画像なしで投稿し、画像は後で取得し直す（imageBackfill）。
+// 呼んだ側は、フィードの画像か本文の画像があればそれで、無ければ画像なしで投稿し、記事ページの
+// 画像は後で取得し直す（imageBackfill）。
 //   - ホストが 429 後の待機時間内で、記事ページを取得しなかった
 //   - 記事ページの取得が、時間が経てば解消するエラー（isTransient）で失敗した
 //

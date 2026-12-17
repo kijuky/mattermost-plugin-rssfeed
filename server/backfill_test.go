@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mmcdole/gofeed"
 )
 
 func TestPruneImageBackfill(t *testing.T) {
@@ -56,7 +60,7 @@ func TestPostWithImage(t *testing.T) {
 	post.AddProp(model.PostPropsAttachments, []any{
 		map[string]any{"title": "ORICON", "title_link": "https://www.oricon.co.jp/news/2500215/full/"},
 	})
-	updated, ok := postWithImage(post, "https://contents.oricon.co.jp/upimg/news/a.jpg")
+	updated, ok := postWithImage(post, "", "https://contents.oricon.co.jp/upimg/news/a.jpg")
 	if !ok {
 		t.Fatal("no update")
 	}
@@ -68,10 +72,19 @@ func TestPostWithImage(t *testing.T) {
 		t.Error("the original post was changed")
 	}
 
-	if _, ok := postWithImage(updated, "https://example.com/b.jpg"); ok {
+	if _, ok := postWithImage(updated, "", "https://example.com/b.jpg"); ok {
 		t.Error("a post that already shows an image was updated")
 	}
-	if _, ok := postWithImage(&model.Post{Id: "plain"}, "https://example.com/b.jpg"); ok {
+
+	// 本文の画像で代えた投稿は、その画像のままなら差し替える。ほかの画像なら変えない
+	replaced, ok := postWithImage(updated, "https://contents.oricon.co.jp/upimg/news/a.jpg", "https://example.com/og.png")
+	if !ok || replaced.Attachments()[0].ImageURL != "https://example.com/og.png" {
+		t.Errorf("the fallback image was not replaced: %t", ok)
+	}
+	if _, ok := postWithImage(updated, "https://example.com/other.jpg", "https://example.com/og.png"); ok {
+		t.Error("a post that shows another image was updated")
+	}
+	if _, ok := postWithImage(&model.Post{Id: "plain"}, "", "https://example.com/b.jpg"); ok {
 		t.Error("a post without attachments was updated")
 	}
 }
@@ -104,5 +117,95 @@ func TestBackfillWarnsAboutExpiredPosts(t *testing.T) {
 	}
 	if len(api.warnings) != 1 || !strings.Contains(api.warnings[0], "gave up adding an image") {
 		t.Errorf("warnings %q, want one about giving up the expired post", api.warnings)
+	}
+}
+
+// postStore は投稿の作成・取得・更新も持つ logRecorder。
+type postStore struct {
+	logRecorder
+	posts map[string]*model.Post
+}
+
+func (s *postStore) CreatePost(post *model.Post) (*model.Post, *model.AppError) {
+	created := post.Clone()
+	created.Id = fmt.Sprintf("post%d", len(s.posts)+1)
+	created.CreateAt = model.GetMillis()
+	s.posts[created.Id] = created
+	return created.Clone(), nil
+}
+
+func (s *postStore) GetPost(id string) (*model.Post, *model.AppError) {
+	return s.posts[id].Clone(), nil
+}
+
+func (s *postStore) UpdatePost(post *model.Post) (*model.Post, *model.AppError) {
+	s.posts[post.Id] = post.Clone()
+	return post, nil
+}
+
+// 記事ページの取得を後に回した投稿は、本文の画像で代えて投稿し、後で記事ページの og:image に
+// 差し替える。フィードの画像で投稿したものは、後で選び直さない。
+func TestBackfillReplacesTheFallbackImage(t *testing.T) {
+	var pageUp bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !pageUp {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
+	}))
+	defer server.Close()
+	shortRetryDelay(t)
+
+	api := &postStore{logRecorder: logRecorder{fakeKV: fakeKV{values: map[string][]byte{}}}, posts: map[string]*model.Post{}}
+	p := &RSSFeedPlugin{pacer: newHostPacer(), articleClient: http.DefaultClient}
+	p.SetAPI(api)
+	p.setConfiguration(&configuration{AllowHTTP: true})
+	feed := &gofeed.Feed{Title: "Example", Link: server.URL}
+	items := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Body</title><link>`+server.URL+`/body</link><description><![CDATA[<img src="https://example.com/body.png" />]]></description></item>
+<item><title>Feed</title><link>`+server.URL+`/feed</link><enclosure url="https://example.com/feed.png" type="image/png" length="0"/></item>
+</channel></rss>`).Items
+
+	for _, item := range items {
+		if err := p.createBotPost(t.Context(), "channel", feed, server.URL+"/rss.xml", item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := func(id string) string { return api.posts[id].Attachments()[0].ImageURL }
+	if image("post1") != "https://example.com/body.png" || image("post2") != "https://example.com/feed.png" {
+		t.Fatalf("posted with %q and %q, want the body image and the feed image", image("post1"), image("post2"))
+	}
+	queue, _ := p.loadImageBackfill()
+	if len(queue) != 1 || queue[0].PostID != "post1" || queue[0].Fallback != "https://example.com/body.png" {
+		t.Fatalf("queue %+v, want only the post with the fallback image", queue)
+	}
+
+	pageUp = true
+	// バックフィルはホストを 429 後と同じ間隔で取得する。間隔を待たずに取得させる
+	p.pacer = newHostPacer()
+	p.backfillImages()
+	if image("post1") != "https://example.com/og.png" {
+		t.Errorf("image %q, want the og:image", image("post1"))
+	}
+	if queue, _ := p.loadImageBackfill(); len(queue) != 0 {
+		t.Errorf("queue %+v, want it empty", queue)
+	}
+}
+
+// 本文の画像で代えた投稿は、記事ページをあきらめても画像は出ているので info に出す。
+func TestBackfillGiveUpKeepsTheFallbackImage(t *testing.T) {
+	api := &logRecorder{fakeKV: fakeKV{values: map[string][]byte{}}}
+	p := &RSSFeedPlugin{pacer: newHostPacer()}
+	p.SetAPI(api)
+	expired := imageBackfill{PostID: "old", Link: "https://example.com/old", Host: "example.com", Fallback: "https://example.com/body.png", Added: time.Now().Add(-25 * time.Hour).UnixMilli()}
+	if err := p.storeImageBackfill([]imageBackfill{expired}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.backfillImages()
+
+	if len(api.warnings) != 0 || len(api.infos) != 1 || !strings.Contains(api.infos[0], "kept the image from the item's text") {
+		t.Errorf("warnings %q, infos %q; want one info that the fallback image is kept", api.warnings, api.infos)
 	}
 }

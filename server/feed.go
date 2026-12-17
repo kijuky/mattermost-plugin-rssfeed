@@ -80,7 +80,8 @@ func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool, userAgent st
 
 // newFeedParser は、項目の HTML の最初の画像を item.Image に持ち上げる gofeed の機能を切った
 // パーサーを返す。画像はプラグインが順番を決めて選ぶ（selectPostMedia）ので、持ち上げられると
-// 記事ページの og:image より先に使われてしまう。
+// 記事ページの og:image より先に使われてしまう。本文の画像は bodyImageURL で、最後の候補に
+// する。
 func newFeedParser() *gofeed.Parser {
 	parser := gofeed.NewParser()
 	parser.RSSTranslator = &gofeed.DefaultRSSTranslator{DisableContentImageScan: true}
