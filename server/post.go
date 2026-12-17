@@ -95,10 +95,12 @@ func (p *RSSFeedPlugin) postContent(ctx context.Context, config *configuration, 
 	return title, text
 }
 
-// readArticle は記事ページをサイトに許された間隔で読み、投稿の画像とアイコンを選ぶ。429 を
-// 返したサイトで次の取得の番が来ていないときは読まずに、deferred を返す。呼んだ側は画像を
-// 待たずに投稿し、画像は後から足す（imageBackfill）。host は記事ページのサイトで、取得先に
-// ならないリンクなら空。
+// readArticle は記事ページを取得し、投稿の画像とアイコンを選ぶ。次の場合は deferred を返す。
+// 呼んだ側は画像なしで投稿し、画像は後で取得し直す（imageBackfill）。
+//   - ホストが 429 後の待機時間内で、記事ページを取得しなかった
+//   - 記事ページの取得が、時間が経てば解消するエラー（isTransient）で失敗した
+//
+// host は記事ページのホストで、取得できないリンクなら空。
 func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string) (media postMedia, host string, deferred bool, err error) {
 	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
 		host = articleURL.Host
@@ -121,8 +123,13 @@ func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher,
 	}
 
 	media, err = selectPostMedia(ctx, fetcher, item, feedURL, feedLink, attempts)
-	if attempts > 0 && p.pacer.record(host, err, time.Now()) {
-		deferred = true
+	if attempts > 0 {
+		// 429 ならホストに待機時間を設定する
+		p.pacer.record(host, err, time.Now())
+		if err != nil && isTransient(err) {
+			// 時間が経てば取得できる。画像は後で取得し直す
+			deferred = true
+		}
 	}
 	return media, host, deferred, err
 }

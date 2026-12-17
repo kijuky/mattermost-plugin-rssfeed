@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -404,15 +406,17 @@ func TestArticleFetcherStopsRetryingWhenContextEnds(t *testing.T) {
 	}
 }
 
-func TestIsTooManyRequests(t *testing.T) {
+func TestStatusErrors(t *testing.T) {
 	for _, tt := range []struct {
 		status        int
 		wantTooMany   bool
-		wantPermanent bool
+		wantTransient bool
 	}{
-		{http.StatusTooManyRequests, true, false},
-		{http.StatusServiceUnavailable, false, false},
-		{http.StatusForbidden, false, true},
+		{http.StatusTooManyRequests, true, true},
+		{http.StatusServiceUnavailable, false, true},
+		{http.StatusBadGateway, false, true},
+		{http.StatusForbidden, false, false},
+		{http.StatusNotFound, false, false},
 	} {
 		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,8 +430,8 @@ func TestIsTooManyRequests(t *testing.T) {
 			if got := isTooManyRequests(err); got != tt.wantTooMany {
 				t.Errorf("isTooManyRequests(%q) = %v, want %v", err, got, tt.wantTooMany)
 			}
-			if got := isPermanentFailure(err); got != tt.wantPermanent {
-				t.Errorf("isPermanentFailure(%q) = %v, want %v", err, got, tt.wantPermanent)
+			if got := isTransient(err); got != tt.wantTransient {
+				t.Errorf("isTransient(%q) = %v, want %v", err, got, tt.wantTransient)
 			}
 			// ログに出してきた文言を変えない
 			if want := fmt.Sprintf("article page answered %d %s", tt.status, http.StatusText(tt.status)); err.Error() != want {
@@ -435,8 +439,76 @@ func TestIsTooManyRequests(t *testing.T) {
 			}
 		})
 	}
-	if isPermanentFailure(errors.New("connection reset")) {
-		t.Error("a network error is not permanent")
+}
+
+// 接続のエラーを実際に起こし、時間が経てば解消するものだけを isTransient が選ぶことを確かめる。
+func TestIsTransientConnectionErrors(t *testing.T) {
+	// 接続を受けてすぐ RST で切るサーバー
+	reset, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reset.Close() })
+	go func() {
+		for {
+			conn, err := reset.Accept()
+			if err != nil {
+				return
+			}
+			conn.(*net.TCPConn).SetLinger(0)
+			conn.Close()
+		}
+	}()
+	// 応答を返さないサーバー
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(slow.Close)
+	// 自己署名の証明書のサーバー
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tlsServer.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(tlsServer.Close)
+	// 待ち受けていないポート
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedURL := "http://" + closed.Addr().String() + "/"
+	closed.Close()
+
+	for _, tt := range []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{"connection refused", refusedURL, true},
+		{"connection reset", "http://" + reset.Addr().String() + "/", true},
+		{"timeout", slow.URL, true},
+		{"domain that does not exist", "https://no-such-host.invalid/", false},
+		{"certificate that does not verify", tlsServer.URL, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, tt.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = http.DefaultClient.Do(req)
+			if err == nil {
+				t.Fatal("request succeeded")
+			}
+			if got := isTransient(err); got != tt.want {
+				t.Errorf("isTransient(%q) = %v, want %v", err, got, tt.want)
+			}
+		})
+	}
+
+	if !isTransient(&bodyCutError{err: errors.New("connection reset")}) {
+		t.Error("a body cut short is transient")
+	}
+	if isTransient(errors.New("article page URL uses a disallowed scheme")) {
+		t.Error("a refused scheme is not transient")
 	}
 }
 

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -308,5 +311,61 @@ func TestSelectPostMediaVerifiesImages(t *testing.T) {
 	}
 	if len(media.rejectedImages) != 2 {
 		t.Errorf("rejected %v, want the feed image and the og:image", media.rejectedImages)
+	}
+}
+
+// 画像の検証で、時間が経てば解消するエラーは有効とみなし、解消しないエラーは次の候補へ進む。
+func TestPickImageTransientErrors(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + closed.Addr().String() + "/image.png"
+	closed.Close()
+	fetcher := testFetcher()
+	fetcher.verifyImages = true
+
+	if image, rejected := fetcher.pickImage(t.Context(), []string{refused, server.URL + "/ok.png"}); image != refused || len(rejected) != 0 {
+		t.Errorf("connection refused: got %q, rejected %v; want the refused image as valid", image, rejected)
+	}
+	if image, rejected := fetcher.pickImage(t.Context(), []string{"https://no-such-host.invalid/image.png", server.URL + "/ok.png"}); image != server.URL+"/ok.png" || len(rejected) != 1 {
+		t.Errorf("domain that does not exist: got %q, rejected %v; want the next candidate", image, rejected)
+	}
+}
+
+// 記事ページが時間が経てば解消するエラーを返したら、画像なしで投稿してバックフィルに回す。
+// 解消しないエラーなら回さない。待機時間を設定するのは 429 だけ。
+func TestReadArticleDefersTransientErrors(t *testing.T) {
+	for _, tt := range []struct {
+		status       int
+		wantDeferred bool
+		wantLimited  bool
+	}{
+		{http.StatusTooManyRequests, true, true},
+		{http.StatusServiceUnavailable, true, false},
+		{http.StatusNotFound, false, false},
+	} {
+		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
+			shortRetryDelay(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			defer server.Close()
+			p := &RSSFeedPlugin{pacer: newHostPacer()}
+			item := &gofeed.Item{Link: server.URL + "/article"}
+
+			_, host, deferred, err := p.readArticle(t.Context(), testFetcher(), item, server.URL+"/feed.xml", server.URL)
+			if err == nil {
+				t.Fatal("readArticle succeeded")
+			}
+			if deferred != tt.wantDeferred {
+				t.Errorf("deferred = %t, want %t", deferred, tt.wantDeferred)
+			}
+			if _, _, ok := p.pacer.reserve(host, time.Now()); ok == tt.wantLimited {
+				t.Errorf("the host can be fetched again: %t, want %t", ok, !tt.wantLimited)
+			}
+		})
 	}
 }

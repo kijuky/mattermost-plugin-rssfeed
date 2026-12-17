@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/html"
@@ -82,7 +83,7 @@ func (f articleFetcher) fetch(ctx context.Context, pageURL string, attempts int)
 			case <-time.After(articleBackoff(attempt - 1)):
 			}
 		}
-		page, retry, err := f.fetchOnce(ctx, pageURL)
+		page, err := f.fetchOnce(ctx, pageURL)
 		if err == nil {
 			return page, nil
 		}
@@ -90,37 +91,33 @@ func (f articleFetcher) fetch(ctx context.Context, pageURL string, attempts int)
 		if page.icon != "" {
 			found.icon = page.icon
 		}
-		if !retry {
+		if !isTransient(err) {
 			return found, err
 		}
 	}
 	return found, lastErr
 }
 
-// fetchOnce は記事ページを 1 回読む。bool は、取り直す価値のある失敗（429・5xx・途中で
-// 切れた本文）かどうか。
-func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articlePage, bool, error) {
+// fetchOnce は記事ページを 1 回読む。
+func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articlePage, error) {
 	parsedURL, err := url.Parse(pageURL)
 	if err != nil || !isAllowedHTTPURL(parsedURL, f.allowHTTP) {
-		return articlePage{}, false, errors.New("article page URL uses a disallowed scheme")
+		return articlePage{}, errors.New("article page URL uses a disallowed scheme")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return articlePage{}, false, err
+		return articlePage{}, err
 	}
 	req.Header.Set("User-Agent", f.userAgent)
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return articlePage{}, false, err
+		return articlePage{}, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return articlePage{}, true, &statusError{status: resp.Status, code: resp.StatusCode}
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return articlePage{}, false, &statusError{status: resp.Status, code: resp.StatusCode}
+		return articlePage{}, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 
 	// リダイレクトされたときは、相対 URL をたどり着いたページから解決する
@@ -134,10 +131,9 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 	}
 	page := articlePage{images: images, icon: icon, date: resp.Header.Get("Date")}
 	if err != nil {
-		// 本文が途中で切れた。接続が途中で切れるのは 429 や 5xx と同じく一時的なことが多い
-		return articlePage{icon: icon}, true, err
+		return articlePage{icon: icon}, &bodyCutError{err: err}
 	}
-	return page, false, nil
+	return page, nil
 }
 
 // articleMetadataInPage は本文から画像と icon を探し、絶対 URL で返す。画像は og:image、
@@ -265,9 +261,9 @@ func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (ima
 	return "", rejected
 }
 
-// checkImage は imageURL を取得し、画像が返るかを確かめる。2xx で Content-Type が image/
-// なら開けるとする。429 と 5xx も開けるとする。画像のサーバーが要求の多さを断ったか、一時的に
-// 壊れているだけで、画像が無いわけではない。応答の本文は読まない。
+// checkImage は imageURL を取得し、有効な画像かを確かめる。2xx で Content-Type が image/
+// なら有効。時間が経てば解消するエラー（isTransient）も有効とみなす。画像はあるはずで、
+// 今たまたま取得できないだけだから。応答の本文は読まない。
 func (f articleFetcher) checkImage(ctx context.Context, imageURL string) error {
 	parsedURL, err := url.Parse(imageURL)
 	if err != nil || !isAllowedHTTPURL(parsedURL, true) {
@@ -282,14 +278,17 @@ func (f articleFetcher) checkImage(ctx context.Context, imageURL string) error {
 	req.Header.Set("User-Agent", f.userAgent)
 	resp, err := f.client.Do(req)
 	if err != nil {
+		if isTransient(err) {
+			return nil
+		}
 		return err
 	}
 	resp.Body.Close()
 
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		return nil
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isTransientStatus(resp.StatusCode) {
+			return nil
+		}
 		return fmt.Errorf("answered %s", resp.Status)
 	}
 	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
@@ -315,12 +314,63 @@ func isTooManyRequests(err error) bool {
 	return errors.As(err, &statusErr) && statusErr.code == http.StatusTooManyRequests
 }
 
-// isPermanentFailure は、取り直しても結果が変わらない失敗（429 と 5xx 以外の応答）かどうかを
-// 返す。ネットワークのエラー・タイムアウト・途中で切れた本文・5xx は、時間を置けば通ることが
-// 多い。
-func isPermanentFailure(err error) bool {
+// bodyCutError は、記事ページの本文が途中で切れたこと。
+type bodyCutError struct {
+	err error
+}
+
+func (e *bodyCutError) Error() string {
+	return "article page body was cut short: " + e.err.Error()
+}
+
+func (e *bodyCutError) Unwrap() error {
+	return e.err
+}
+
+// isTransientStatus は、時間が経てば解消する HTTP ステータスかを返す。429 は要求が多すぎる
+// ことを、5xx はサーバーの障害を表し、どちらも後で取得し直せば通る。
+func isTransientStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
+}
+
+// isTransient は、err が時間が経てば解消するエラーかを返す。そうしたエラーで記事ページを
+// 取得できなかった投稿は、後で取得し直す（imageBackfill）。そうでないエラーは、取得し直しても
+// 結果が変わらない。
+//
+// 時間が経てば解消するもの：
+//   - 429 と 5xx の応答
+//   - タイムアウト
+//   - 接続の拒否・切断（サーバーの停止や再起動の間に起きる）、相手やネットワークに届かない
+//   - 応答の途中での切断（本文が途中で切れた、応答が返る前に接続が閉じた）
+//   - 名前解決の一時的な失敗
+//
+// 解消しないもの：4xx の応答、存在しないドメイン、証明書の検証の失敗、許していないスキームや
+// 公開されていない住所への接続、URL の誤り。
+func isTransient(err error) bool {
 	var statusErr *statusError
-	return errors.As(err, &statusErr) && statusErr.code != http.StatusTooManyRequests && statusErr.code < 500
+	if errors.As(err, &statusErr) {
+		return isTransientStatus(statusErr.code)
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return !dnsErr.IsNotFound && (dnsErr.IsTemporary || dnsErr.IsTimeout)
+	}
+	var bodyCut *bodyCutError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &bodyCut),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.As(err, &netErr) && netErr.Timeout(),
+		errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, syscall.ECONNRESET),
+		errors.Is(err, syscall.ECONNABORTED),
+		errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.ENETUNREACH),
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF):
+		return true
+	}
+	return false
 }
 
 // newArticleClient は、公開されていない住所には接続しない HTTP クライアントを返す。

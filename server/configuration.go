@@ -145,7 +145,7 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 	p.setConfiguration(configuration)
 
-	// 心拍のループを起こし、新しい間隔をすぐ効かせる。OnActivate の前は channel が nil で、
+	// 定期実行のループを起こし、新しい間隔をすぐ効かせる。OnActivate の前は channel が nil で、
 	// nil への送信は default に落ちる。
 	select {
 	case p.configChanged <- struct{}{}:
@@ -157,7 +157,7 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 // ConfigurationWillBeSaved は、使えない Heartbeat の値の保存を断る。黙って既定の間隔に
 // するのではなく、システムコンソールの保存ボタンの横にエラーを出すため。設定ファイルを
-// 直接書き換えたときはこのフックを通らないので、心拍のループも既定の間隔に戻す。
+// 直接書き換えたときはこのフックを通らないので、定期実行のループも既定の間隔に戻す。
 func (p *RSSFeedPlugin) ConfigurationWillBeSaved(newCfg *model.Config) (*model.Config, error) {
 	if newCfg == nil || newCfg.PluginSettings.Plugins == nil {
 		return nil, nil

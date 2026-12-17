@@ -136,11 +136,11 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 			continue
 		}
 
-		// 投稿に失敗した項目は既読にせず、次の心拍で試し直す
+		// 投稿に失敗した項目は既読にせず、次の定期実行で試し直す
 		posted := []string{}
 
 		// 新しい購読では、チャンネルを埋めないよう最新の 1 件だけを投稿する。残りは投稿しない
-		// まま既読にし、後の心拍でも投稿しない。
+		// まま既読にし、後の定期実行でも投稿しない。
 		if len(seen) == 0 {
 			for _, item := range items[:len(items)-1] {
 				posted = append(posted, itemKey(item))
