@@ -117,8 +117,9 @@ func (p *RSSFeedPlugin) storeImageBackfill(queue []imageBackfill) error {
 	return nil
 }
 
-// queueImageBackfill は投稿をバックフィルキューに追加する。
-func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
+// queueImageBackfill は投稿をバックフィルキューに追加する。cause は記事ページの取得の
+// エラーで、ホストが 429 後の待機時間内で取得しなかったときは nil。
+func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill, cause error) {
 	p.backfillLock.Lock()
 	defer p.backfillLock.Unlock()
 	queue, err := p.loadImageBackfill()
@@ -126,14 +127,37 @@ func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
 		p.API.LogError("failed to read the posts waiting for an image", "error", err.Error())
 		return
 	}
-	queue = pruneImageBackfill(append(queue, entry), time.Now())
-	if err := p.storeImageBackfill(queue); err != nil {
+	queue = append(queue, entry)
+	kept := pruneImageBackfill(queue, time.Now())
+	if err := p.storeImageBackfill(kept); err != nil {
 		p.API.LogError("failed to store the posts waiting for an image", "error", err.Error())
 		return
 	}
+	p.logDroppedImageBackfill(queue, kept)
+	reason := "the host is in its wait time after a 429"
+	if cause != nil {
+		reason = cause.Error()
+	}
 	p.API.LogInfo("the article page cannot be fetched for now; the image will be added to the post later",
 		"url", entry.Link,
-		"post_id", entry.PostID)
+		"post_id", entry.PostID,
+		"reason", reason)
+}
+
+// logDroppedImageBackfill は、queue にあって kept に無い投稿を、画像を追加できなかったとして
+// ログに出す。画像があるはずの投稿なので warn にする。
+func (p *RSSFeedPlugin) logDroppedImageBackfill(queue, kept []imageBackfill) {
+	keptIDs := map[string]bool{}
+	for _, entry := range kept {
+		keptIDs[entry.PostID] = true
+	}
+	for _, entry := range queue {
+		if !keptIDs[entry.PostID] {
+			p.API.LogWarn("gave up adding an image to a post because its article page could not be fetched in time",
+				"url", entry.Link,
+				"post_id", entry.PostID)
+		}
+	}
 }
 
 // runImageBackfill は stop が閉じるまで、バックフィルキューの投稿に画像を追加する。
@@ -158,7 +182,9 @@ func (p *RSSFeedPlugin) backfillImages() {
 	if err == nil {
 		pruned := pruneImageBackfill(queue, time.Now())
 		if len(pruned) != len(queue) {
-			err = p.storeImageBackfill(pruned)
+			if err = p.storeImageBackfill(pruned); err == nil {
+				p.logDroppedImageBackfill(queue, pruned)
+			}
 		}
 		queue = pruned
 	}
@@ -186,20 +212,30 @@ func (p *RSSFeedPlugin) backfillImages() {
 			// 後の巡回で試し直す
 			continue
 		}
-		image := ""
-		if fetchErr == nil {
-			var rejected []error
-			image, rejected = fetcher.pickImage(ctx, page.images)
-			for _, err := range rejected {
-				p.API.LogInfo("an image did not open; tried the next one", "url", entry.Link, "error", err.Error())
-			}
-		}
-		if image != "" {
-			p.addImageToPost(entry, image)
-		} else {
-			p.API.LogInfo("no image found for a post waiting for one",
+		switch {
+		case fetchErr != nil:
+			p.API.LogWarn("gave up adding an image to a post because the article page cannot be fetched",
 				"url", entry.Link,
-				"post_id", entry.PostID)
+				"post_id", entry.PostID,
+				"error", fetchErr.Error())
+		default:
+			image, rejected := fetcher.pickImage(ctx, page.images)
+			for _, err := range rejected {
+				p.API.LogInfo("an image candidate is not valid; tried the next one", "url", entry.Link, "error", err.Error())
+			}
+			switch {
+			case image != "":
+				p.addImageToPost(entry, image)
+			case len(rejected) > 0:
+				p.API.LogWarn("gave up adding an image to a post because no image candidate is valid",
+					"url", entry.Link,
+					"post_id", entry.PostID)
+			default:
+				// 記事ページが画像を示していない。画像を出さないサイトでは普通のこと
+				p.API.LogInfo("the article page names no image for a post waiting for one",
+					"url", entry.Link,
+					"post_id", entry.PostID)
+			}
 		}
 		p.removeImageBackfill(entry.PostID)
 	}

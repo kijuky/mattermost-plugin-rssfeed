@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -72,5 +73,36 @@ func TestPostWithImage(t *testing.T) {
 	}
 	if _, ok := postWithImage(&model.Post{Id: "plain"}, "https://example.com/b.jpg"); ok {
 		t.Error("a post without attachments was updated")
+	}
+}
+
+// logRecorder は fakeKV に、出したログのメッセージを残す。
+type logRecorder struct {
+	fakeKV
+	warnings []string
+	infos    []string
+}
+
+func (r *logRecorder) LogWarn(msg string, _ ...any) { r.warnings = append(r.warnings, msg) }
+func (r *logRecorder) LogInfo(msg string, _ ...any) { r.infos = append(r.infos, msg) }
+
+// 画像を追加できないまま 24 時間を超えて削除した投稿は、画像があるはずなので warn に出す。
+func TestBackfillWarnsAboutExpiredPosts(t *testing.T) {
+	api := &logRecorder{fakeKV: fakeKV{values: map[string][]byte{}}}
+	p := &RSSFeedPlugin{pacer: newHostPacer()}
+	p.SetAPI(api)
+	expired := imageBackfill{PostID: "old", Link: "https://example.com/old", Host: "example.com", Added: time.Now().Add(-25 * time.Hour).UnixMilli()}
+	if err := p.storeImageBackfill([]imageBackfill{expired}); err != nil {
+		t.Fatal(err)
+	}
+
+	p.backfillImages()
+
+	queue, err := p.loadImageBackfill()
+	if err != nil || len(queue) != 0 {
+		t.Errorf("queue %v, error %v; want the expired post removed", queue, err)
+	}
+	if len(api.warnings) != 1 || !strings.Contains(api.warnings[0], "gave up adding an image") {
+		t.Errorf("warnings %q, want one about giving up the expired post", api.warnings)
 	}
 }

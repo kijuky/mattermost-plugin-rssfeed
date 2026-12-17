@@ -19,11 +19,6 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	article := *item
 	article.Link = articleLink(feedURL, item.Link, config.AllowHTTP)
 	media, host, deferred, mediaErr := p.readArticle(ctx, newArticleFetcher(config), &article, feedURL, feed.Link)
-	if mediaErr != nil {
-		p.API.LogWarn("failed to fetch metadata from an article page",
-			"url", article.Link,
-			"error", mediaErr.Error())
-	}
 
 	post := &model.Post{
 		UserId:    p.botUserID,
@@ -54,22 +49,35 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		return appErr
 	}
 
+	// ログは投稿の後に出す。投稿できなかった項目をログに書かないため。
 	for _, rejected := range media.rejectedImages {
-		p.API.LogInfo("an image did not open; tried the next one", "url", article.Link, "error", rejected.Error())
+		p.API.LogInfo("an image candidate is not valid; tried the next one", "url", article.Link, "error", rejected.Error())
 	}
 	switch {
 	case media.image != "":
+		if mediaErr != nil {
+			// 画像はフィードにあったが、記事ページのアイコンと日付は取れなかった
+			p.API.LogWarn("failed to fetch the article page", "url", article.Link, "error", mediaErr.Error())
+		}
 	case deferred:
 		p.queueImageBackfill(imageBackfill{
 			PostID: created.Id,
 			Link:   article.Link,
 			Host:   host,
 			Added:  created.CreateAt,
-		})
-	case mediaErr == nil:
-		// フィードにも記事ページ（og:image と twitter:image）にも画像が無かった。投稿の後に
-		// 出すのは、できなかった投稿をログに書かないため。
-		p.API.LogError("posted an item without an image",
+		}, mediaErr)
+	case mediaErr != nil:
+		p.API.LogWarn("posted an item without an image because the article page cannot be fetched",
+			"url", article.Link,
+			"feed", feedURL,
+			"error", mediaErr.Error())
+	case len(media.rejectedImages) > 0:
+		p.API.LogWarn("posted an item without an image because no image candidate is valid",
+			"url", article.Link,
+			"feed", feedURL)
+	default:
+		// フィードも記事ページも画像を示していない。画像を出さないサイトでは普通のこと
+		p.API.LogInfo("posted an item without an image because the feed and the article page name none",
 			"url", article.Link,
 			"feed", feedURL)
 	}
