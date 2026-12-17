@@ -369,3 +369,30 @@ func TestReadArticleDefersTransientErrors(t *testing.T) {
 		})
 	}
 }
+
+// 設定で記事ページを取得しないなら、記事ページに要求を出さず、バックフィルにも回さない。
+func TestReadArticleWithoutFetchingPages(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	p := &RSSFeedPlugin{pacer: newHostPacer()}
+	fetcher := testFetcher()
+	fetcher.fetchPages = false
+	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="https://example.com/feed.png" type="image/png" length="0"/></item>
+</channel></rss>`).Items[0]
+
+	media, host, deferred, err := p.readArticle(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL)
+	if err != nil || deferred || host != "" || requests != 0 {
+		t.Errorf("err %v, deferred %t, host %q, requests %d; want no request and nothing deferred", err, deferred, host, requests)
+	}
+	if media.image != "https://example.com/feed.png" {
+		t.Errorf("image %q, want the feed image", media.image)
+	}
+	if media.icon != server.URL+"/favicon.ico" {
+		t.Errorf("icon %q, want the site's favicon", media.icon)
+	}
+}

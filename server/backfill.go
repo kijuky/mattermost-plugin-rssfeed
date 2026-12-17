@@ -195,6 +195,11 @@ func (p *RSSFeedPlugin) backfillImages() {
 	}
 
 	fetcher := newArticleFetcher(p.getConfiguration())
+	if !fetcher.fetchPages {
+		// 設定で記事ページを取得しない間は、キューの投稿を取得し直さない。24 時間を超えた
+		// ものは上で削除する
+		return
+	}
 	for _, entry := range nextImageBackfill(queue) {
 		// キューにあるホストは、記事ページの取得に失敗したことがある。プラグインの再起動の
 		// 前に 429 を返したかもしれないので、今回の起動で 429 を受けていなくても、

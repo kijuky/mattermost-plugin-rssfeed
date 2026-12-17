@@ -23,6 +23,8 @@ type configuration struct {
 	AllowHTTP                bool
 	UserAgent                string
 	VerifyImages             bool
+	// FetchArticlePages は未設定なら nil。既定はオン（fetchArticlePages）
+	FetchArticlePages *bool
 
 	TranslateEndpoint string
 	TranslateAPIKey   string
@@ -37,6 +39,12 @@ const defaultMaxTitleLength = 30
 
 // defaultTitleSimilarityThreshold は、似かたのしきい値が設定されていないときの値。
 const defaultTitleSimilarityThreshold = 70
+
+// fetchArticlePages は、投稿の画像とアイコンのために記事ページを取得するかを返す。未設定なら
+// 取得する。設定を足す前からの動きを変えないため。
+func (c *configuration) fetchArticlePages() bool {
+	return c.FetchArticlePages == nil || *c.FetchArticlePages
+}
 
 // translateEnabled は、投稿を訳すかどうかを返す。訳す先の言語とエンドポイントの両方が要る。
 func (c *configuration) translateEnabled() bool {

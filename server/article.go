@@ -56,6 +56,8 @@ type articleFetcher struct {
 	userAgent string
 	// verifyImages が立っていれば、画像の候補を実際に取得し、有効なものだけを使う
 	verifyImages bool
+	// fetchPages が立っていなければ、記事ページを取得しない。画像はフィードのものだけを使う
+	fetchPages bool
 }
 
 func newArticleFetcher(config *configuration) articleFetcher {
@@ -64,6 +66,7 @@ func newArticleFetcher(config *configuration) articleFetcher {
 		allowHTTP:    config.AllowHTTP,
 		userAgent:    config.fetchUserAgent(),
 		verifyImages: config.VerifyImages,
+		fetchPages:   config.fetchArticlePages(),
 	}
 }
 

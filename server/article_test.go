@@ -17,7 +17,7 @@ import (
 // testFetcher は普通のクライアントで記事ページを読む。テストのサーバーはループバックで
 // 待ち受け、本番のクライアント（newArticleClient）はそこへ接続しないため。
 func testFetcher() articleFetcher {
-	return articleFetcher{client: http.DefaultClient, allowHTTP: true, userAgent: userAgent()}
+	return articleFetcher{client: http.DefaultClient, allowHTTP: true, userAgent: userAgent(), fetchPages: true}
 }
 
 // first は画像の候補の最初のもの。無ければ空。

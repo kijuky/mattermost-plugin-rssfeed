@@ -75,6 +75,11 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		p.API.LogWarn("posted an item without an image because no image candidate is valid",
 			"url", article.Link,
 			"feed", feedURL)
+	case !config.fetchArticlePages():
+		// 設定で記事ページを取得しないので、画像はフィードのものしか無い
+		p.API.LogInfo("posted an item without an image because the feed names none and article pages are not fetched",
+			"url", article.Link,
+			"feed", feedURL)
 	default:
 		// フィードも記事ページも画像を示していない。画像を出さないサイトでは普通のこと
 		p.API.LogInfo("posted an item without an image because the feed and the article page name none",
@@ -108,9 +113,9 @@ func (p *RSSFeedPlugin) postContent(ctx context.Context, config *configuration, 
 //   - ホストが 429 後の待機時間内で、記事ページを取得しなかった
 //   - 記事ページの取得が、時間が経てば解消するエラー（isTransient）で失敗した
 //
-// host は記事ページのホストで、取得できないリンクなら空。
+// host は記事ページのホストで、取得できないリンクか、設定で記事ページを取得しないときは空。
 func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string) (media postMedia, host string, deferred bool, err error) {
-	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
+	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && fetcher.fetchPages && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
 		host = articleURL.Host
 	}
 
