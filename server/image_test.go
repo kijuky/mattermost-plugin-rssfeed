@@ -12,12 +12,16 @@ import (
 func TestSelectPostMediaImage(t *testing.T) {
 	var articleHits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/article" {
+		switch r.URL.Path {
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
+		case "/twitter":
+			w.Write([]byte(`<html><head><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
+		default:
 			http.NotFound(w, r)
 			return
 		}
 		articleHits++
-		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
 	}))
 	defer server.Close()
 
@@ -39,36 +43,28 @@ func TestSelectPostMediaImage(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			"the feed image is preferred over the article and body images",
+			"the feed image is preferred over the article page",
 			itemWithLink("/article", descriptionWithImage+enclosure), "https://example.com/enclosure.png", 1, false,
 		},
 		{
-			// 記事ページの og:image は項目の HTML の画像より先。フィードは記事の写真より前に
-			// 著者のアバターやサイトのアイコンを置くことが多い
-			"the og:image comes before the image in the item",
+			// 項目の HTML の画像は使わない。フィードは記事の写真より前に著者のアバターや
+			// サイトのアイコンを置くことが多い
+			"the og:image is used when the feed names no image",
 			itemWithLink("/article", descriptionWithImage), "https://example.com/og.png", 1, false,
 		},
 		{
-			"the article page's og:image is used when the feed and the item name none",
-			itemWithLink("/article", ""), "https://example.com/og.png", 1, false,
+			"the twitter:image is used when the page has no og:image",
+			itemWithLink("/twitter", ""), "https://example.com/twitter.png", 1, false,
 		},
 		{
-			// 項目の HTML の画像は、記事ページを読めなかったときの最後の手。ログのために
-			// エラーも返す
-			"the image in the item is the last resort",
-			itemWithLink("/missing", descriptionWithImage), "https://example.com/desc.png", 0, true,
+			// 記事ページを読めなければ画像は無い。ログのためにエラーを返す
+			"no image when the article page cannot be read",
+			itemWithLink("/missing", descriptionWithImage), "", 0, true,
 		},
 		{
-			// リンクが無ければ読む記事ページも無いので、項目の HTML の画像しか残らない
-			"the image in the item is used without a link",
+			"no image without a feed image and a link",
 			parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title>`+descriptionWithImage+`</item>
-</channel></rss>`).Items[0], "https://example.com/desc.png", 0, false,
-		},
-		{
-			"no image without an image and a link",
-			parse(t, `<rss version="2.0"><channel><title>Example</title>
-<item><title>Item</title><description>Text</description></item>
 </channel></rss>`).Items[0], "", 0, false,
 		},
 	}
@@ -190,52 +186,5 @@ func TestThumbnailURL(t *testing.T) {
 </rdf:RDF>`
 	if got := thumbnailURL(parse(t, noImage).Items[0], "https://example.com/feed.xml"); got != "" {
 		t.Errorf("expected no thumbnail, got %q", got)
-	}
-}
-
-func TestBodyImageURL(t *testing.T) {
-	// 画像は content にも description にもあり、フィードのサイトのパスで書かれることもある。
-	// Mattermost にはそれがどこのパスか分からないので、フィードの URL から見た絶対 URL にする
-	cases := []struct {
-		name    string
-		source  string
-		feedURL string
-		want    string
-	}{
-		{
-			"path in the content",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
-</feed>`,
-			"https://example.com/blog/atom.xml",
-			"https://example.com/blog/images/2026/11/calendar.jpg",
-		},
-		{
-			"path relative to the feed",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
-</feed>`,
-			"https://example.com/blog/atom.xml",
-			"https://example.com/blog/images/thumb.png",
-		},
-		{
-			// gofeed は Atom の項目の画像を探さない。content にあることが多いが、description
-			// も探す
-			"absolute image in the description",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary><![CDATA[<img src="https://example.com/desc.png" />]]></summary></entry>
-</feed>`,
-			"https://example.com/feed.xml",
-			"https://example.com/desc.png",
-		},
-	}
-	for _, c := range cases {
-		if got := bodyImageURL(parse(t, c.source).Items[0], c.feedURL); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
-		}
-	}
-
-	if got := bodyImageURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
-		t.Errorf("expected no image, got %q", got)
 	}
 }

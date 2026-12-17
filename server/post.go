@@ -64,9 +64,9 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 			Added:  created.CreateAt,
 		})
 	case mediaErr == nil:
-		// フィードにも記事ページにも項目の本文にも画像が無かった。画像の無いフィードは多い
-		// ので情報として残す。投稿の後に出すのは、できなかった投稿をログに書かないため。
-		p.API.LogInfo("posted an item without an image",
+		// フィードにも記事ページ（og:image と twitter:image）にも画像が無かった。投稿の後に
+		// 出すのは、できなかった投稿をログに書かないため。
+		p.API.LogError("posted an item without an image",
 			"url", article.Link,
 			"feed", feedURL)
 	}

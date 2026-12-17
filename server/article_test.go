@@ -146,6 +146,66 @@ func TestArticleMetadataInPage(t *testing.T) {
 	}
 }
 
+func TestArticleMetadataInPageImage(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		page    string
+		pageURL string
+		want    string
+	}{
+		{
+			// ページの中の順ではなく、og:image を先にする
+			"og:image comes before twitter:image",
+			`<meta name="twitter:image" content="https://example.com/twitter.png"><meta property="og:image" content="https://example.com/og.png">`,
+			"https://example.com/a", "https://example.com/og.png",
+		},
+		{
+			"twitter:image is used without og:image",
+			`<meta property="twitter:image" content="https://example.com/twitter.png">`,
+			"https://example.com/a", "https://example.com/twitter.png",
+		},
+		{
+			"name is accepted in place of property",
+			`<meta name="og:image" content="https://example.com/og.png">`,
+			"https://example.com/a", "https://example.com/og.png",
+		},
+		{
+			// ページの URL から見た相対パス。フォルダの中のページなら、そのフォルダから解決する
+			"a relative path resolves against the page",
+			`<meta property="og:image" content="images/ogp.jpg">`,
+			"https://example.com/saiyo/kokka1/page.html", "https://example.com/saiyo/kokka1/images/ogp.jpg",
+		},
+		{
+			"a root path resolves against the site",
+			`<meta name="twitter:image" content="/ogp.jpg">`,
+			"https://example.com/saiyo/kokka1/page.html", "https://example.com/ogp.jpg",
+		},
+		{
+			// base 要素があれば、ページの URL ではなく base の href から解決する
+			"a base element changes where a relative path resolves",
+			`<base href="/assets/"><meta property="og:image" content="ogp.jpg">`,
+			"https://example.com/saiyo/page.html", "https://example.com/assets/ogp.jpg",
+		},
+		{
+			"an empty og:image does not hide twitter:image",
+			`<meta property="og:image" content=""><meta name="twitter:image" content="https://example.com/twitter.png">`,
+			"https://example.com/a", "https://example.com/twitter.png",
+		},
+	} {
+		image, _, err := articleMetadataInPage(strings.NewReader("<html><head>"+test.page+"</head></html>"), test.pageURL)
+		if err != nil || image != test.want {
+			t.Errorf("%s: image %q, error %v; want %q", test.name, image, err, test.want)
+		}
+	}
+}
+
+func TestArticleMetadataInPageIconUsesBase(t *testing.T) {
+	_, icon, err := articleMetadataInPage(strings.NewReader(`<html><head><base href="https://cdn.example.com/site/"><link rel="icon" href="icon.png"></head></html>`), "https://example.com/a")
+	if err != nil || icon != "https://cdn.example.com/site/icon.png" {
+		t.Errorf("icon %q, error %v; want the icon resolved against the base", icon, err)
+	}
+}
+
 // 期限より前に切れた試行の icon は残す。次の試行の前の待ちは期限で終わるが、それまでに読んだ
 // icon を期限で捨ててはいけない。
 func TestArticleFetcherKeepsIconWhenContextEnds(t *testing.T) {

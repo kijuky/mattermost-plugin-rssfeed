@@ -38,7 +38,7 @@ func articleBackoff(attempt int) time.Duration {
 
 // articlePage は記事ページから読んだもの。
 type articlePage struct {
-	// image は og:image の URL
+	// image は og:image、無ければ twitter:image の URL
 	image string
 	// icon は link rel="icon" などの URL
 	icon string
@@ -136,52 +136,89 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 	return page, false, nil
 }
 
-// articleMetadataInPage は本文から最初の og:image と icon を探し、pageURL から見た絶対 URL で
-// 返す。画像を見つける前に読み込みが失敗したときはエラーを返す。head が途中で切れたページを
-// 「画像の無いページ」と取り違えると、画像の無い投稿が何の跡も残さないため。画像を見つけた
-// 後の失敗は関係ないので捨てる。
+// articleMetadataInPage は本文から画像と icon を探し、絶対 URL で返す。画像は og:image、
+// 無ければ twitter:image。相対 URL は、ページに base 要素があればその href から、無ければ
+// pageURL から解決する。画像を見つける前に読み込みが失敗したときはエラーを返す。head が途中で
+// 切れたページを「画像の無いページ」と取り違えると、画像の無い投稿が何の跡も残さないため。
+// 画像を見つけた後の失敗は関係ないので捨てる。
 func articleMetadataInPage(body io.Reader, pageURL string) (string, string, error) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxArticleBody))
-	var image, icon string
+	var ogImage, twitterImage, icon, base string
+	result := func(err error) (string, string, error) {
+		baseURL := pageURL
+		if base != "" {
+			baseURL = absoluteURL(pageURL, base)
+		}
+		image := ogImage
+		if image == "" {
+			image = twitterImage
+		}
+		if image != "" {
+			image = absoluteURL(baseURL, image)
+		}
+		if icon != "" {
+			icon = absoluteURL(baseURL, icon)
+		}
+		if image != "" {
+			err = nil
+		}
+		return image, icon, err
+	}
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:
-			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) && image == "" {
-				return image, icon, err
+			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) {
+				return result(err)
 			}
-			return image, icon, nil
+			return result(nil)
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
-			switch {
-			case token.Data == "meta" && image == "":
-				if content := metaOGImage(token); content != "" {
-					image = absoluteURL(pageURL, content)
+			switch token.Data {
+			case "meta":
+				switch key, content := metaProperty(token); {
+				case content == "":
+				case key == "og:image" && ogImage == "":
+					ogImage = content
+				case key == "twitter:image" && twitterImage == "":
+					twitterImage = content
 				}
-			case token.Data == "link" && icon == "":
-				if href := linkIcon(token); href != "" {
-					icon = absoluteURL(pageURL, href)
+			case "link":
+				if href := linkIcon(token); href != "" && icon == "" {
+					icon = href
+				}
+			case "base":
+				// 最初の base 要素だけが効く
+				if href := attribute(token, "href"); href != "" && base == "" {
+					base = href
 				}
 			}
 		}
 	}
 }
 
-// metaOGImage は og:image の meta 要素の content を返す。property ではなく name に og:image を
-// 書くサイトもある。
-func metaOGImage(token html.Token) string {
-	isOGImage, content := false, ""
+// metaProperty は meta 要素の名前（小文字）と content を返す。名前は property に書く
+// サイトも name に書くサイトもある。
+func metaProperty(token html.Token) (string, string) {
+	key, content := "", ""
 	for _, attr := range token.Attr {
 		switch attr.Key {
 		case "property", "name":
-			isOGImage = strings.EqualFold(attr.Val, "og:image")
+			key = strings.ToLower(strings.TrimSpace(attr.Val))
 		case "content":
-			content = attr.Val
+			content = strings.TrimSpace(attr.Val)
 		}
 	}
-	if !isOGImage {
-		return ""
+	return key, content
+}
+
+// attribute は要素の name 属性の値を返す。
+func attribute(token html.Token, name string) string {
+	for _, attr := range token.Attr {
+		if attr.Key == name {
+			return strings.TrimSpace(attr.Val)
+		}
 	}
-	return content
+	return ""
 }
 
 // linkIcon はアイコンを指す link 要素の href を返す。
