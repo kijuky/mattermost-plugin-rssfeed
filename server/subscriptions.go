@@ -17,6 +17,10 @@ type Subscription struct {
 	XML string
 	// Seen は投稿済み（または投稿しないと決めた）項目のキー。フィードの新しい順
 	Seen []string
+	// PagesRefused は、記事ページが 401 か 403 を返したこと。サイトが記事ページの取得を
+	// 断っていて、時間が経っても解消しないので、以後は記事ページを取得しない。購読し直すと
+	// 消える
+	PagesRefused bool `json:",omitempty"`
 }
 
 // seenKeys は既読の項目のキーを返す。古い版の購読は、保存したフィードの XML から作る。

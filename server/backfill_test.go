@@ -168,7 +168,7 @@ func TestBackfillReplacesTheFallbackImage(t *testing.T) {
 </channel></rss>`).Items
 
 	for _, item := range items {
-		if err := p.createBotPost(t.Context(), "channel", feed, server.URL+"/rss.xml", item); err != nil {
+		if err := p.createBotPost(t.Context(), &Subscription{ChannelID: "channel", URL: server.URL + "/rss.xml"}, feed, item); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,5 +207,57 @@ func TestBackfillGiveUpKeepsTheFallbackImage(t *testing.T) {
 
 	if len(api.warnings) != 0 || len(api.infos) != 1 || !strings.Contains(api.infos[0], "kept the image from the item's text") {
 		t.Errorf("warnings %q, infos %q; want one info that the fallback image is kept", api.warnings, api.infos)
+	}
+}
+
+// 記事ページが 401 か 403 を返したら、購読に印を付けて warn を 1 回出し、以後は記事ページを
+// 取得しない。404 は記事ごとの返事なので印を付けない。
+func TestRefusedArticlePagesStopFetching(t *testing.T) {
+	for _, tt := range []struct {
+		status      int
+		wantRefused bool
+		wantHits    int
+	}{
+		{http.StatusForbidden, true, 1},
+		{http.StatusUnauthorized, true, 1},
+		{http.StatusNotFound, false, 3},
+	} {
+		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
+			hits := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits++
+				w.WriteHeader(tt.status)
+			}))
+			defer server.Close()
+
+			api := &postStore{logRecorder: logRecorder{fakeKV: fakeKV{values: map[string][]byte{}}}, posts: map[string]*model.Post{}}
+			p := &RSSFeedPlugin{pacer: newHostPacer(), articleClient: http.DefaultClient}
+			p.SetAPI(api)
+			p.setConfiguration(&configuration{AllowHTTP: true})
+			subscription := &Subscription{ChannelID: "channel", URL: server.URL + "/rss.xml"}
+			feed := &gofeed.Feed{Title: "Example", Link: server.URL}
+			for i := range 3 {
+				item := &gofeed.Item{Title: fmt.Sprint("Item ", i), Link: fmt.Sprintf("%s/article/%d", server.URL, i)}
+				if err := p.createBotPost(t.Context(), subscription, feed, item); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if subscription.PagesRefused != tt.wantRefused || hits != tt.wantHits {
+				t.Errorf("refused %t, article page requests %d; want %t, %d", subscription.PagesRefused, hits, tt.wantRefused, tt.wantHits)
+			}
+			refusals := 0
+			for _, warning := range api.warnings {
+				if strings.Contains(warning, "stopped fetching the article pages") {
+					refusals++
+				}
+			}
+			if tt.wantRefused && (refusals != 1 || len(api.warnings) != 1) {
+				t.Errorf("warnings %q, want only one about the refusal", api.warnings)
+			}
+			if !tt.wantRefused && refusals != 0 {
+				t.Errorf("warnings %q, want none about a refusal", api.warnings)
+			}
+		})
 	}
 }

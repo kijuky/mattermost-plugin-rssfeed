@@ -334,6 +334,13 @@ func (e *bodyCutError) Unwrap() error {
 	return e.err
 }
 
+// isRefusal は、err がサイトに記事ページの取得を断られたこと（401、403）かを返す。404 と
+// 違い、記事ごとではなくサイトの返事で、時間が経っても解消しない。
+func isRefusal(err error) bool {
+	var statusErr *statusError
+	return errors.As(err, &statusErr) && (statusErr.code == http.StatusUnauthorized || statusErr.code == http.StatusForbidden)
+}
+
 // isTransientStatus は、時間が経てば解消する HTTP ステータスかを返す。429 は要求が多すぎる
 // ことを、5xx はサーバーの障害を表し、どちらも後で取得し直せば通る。
 func isTransientStatus(code int) bool {

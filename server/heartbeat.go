@@ -160,7 +160,7 @@ func (p *RSSFeedPlugin) processChannel(subscriptions []*Subscription) {
 	sortPending(pending)
 
 	for _, entry := range pending {
-		if err := p.createBotPost(context.Background(), entry.feed.subscription.ChannelID, entry.feed.feed, entry.feed.subscription.URL, entry.item); err != nil {
+		if err := p.createBotPost(context.Background(), entry.feed.subscription, entry.feed.feed, entry.item); err != nil {
 			continue
 		}
 		entry.feed.posted = append(entry.feed.posted, itemKey(entry.item))
