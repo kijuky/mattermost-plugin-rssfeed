@@ -291,6 +291,40 @@ func TestPickImage(t *testing.T) {
 	}
 }
 
+// http が許されていなければ、画像の http の URL は https に直して使う。投稿の画像は画像
+// プロキシが取りに行くので、http のままでは暗号化されない通信が残る。
+func TestPickImageUpgradesHTTP(t *testing.T) {
+	fetcher := testFetcher()
+	fetcher.allowHTTP = false
+	for _, test := range []struct {
+		name       string
+		candidates []string
+		want       string
+	}{
+		{"http is upgraded", []string{"http://www.oreilly.co.jp/books/images/a.jpeg"}, "https://www.oreilly.co.jp/books/images/a.jpeg"},
+		{"https is kept", []string{"https://example.com/a.png"}, "https://example.com/a.png"},
+		{"a URL that is not http or https is skipped", []string{"data:image/png;base64,AAAA", "https://example.com/a.png"}, "https://example.com/a.png"},
+	} {
+		if got, _ := fetcher.pickImage(t.Context(), test.candidates); got != test.want {
+			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
+		}
+	}
+	fetcher.allowHTTP = true
+	if got, _ := fetcher.pickImage(t.Context(), []string{"http://example.com/a.png"}); got != "http://example.com/a.png" {
+		t.Errorf("http should be kept when http is allowed, got %q", got)
+	}
+}
+
+// http が許されていなければ、サイトのアイコンも https に直す。
+func TestFeedIconURLUpgradesHTTP(t *testing.T) {
+	if got := feedIconURL("http://www.oreilly.co.jp/catalog/soon.html", false); got != "https://www.oreilly.co.jp/favicon.ico" {
+		t.Errorf("got %q", got)
+	}
+	if got := feedIconURL("http://example.com/", true); got != "http://example.com/favicon.ico" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // VerifyImages がオンなら、フィードの画像が無効なら og:image、それも無効なら
 // twitter:image に移る。
 func TestSelectPostMediaVerifiesImages(t *testing.T) {

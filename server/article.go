@@ -129,6 +129,7 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 		finalURL = resp.Request.URL.String()
 	}
 	images, icon, err := articleMetadataInPage(resp.Body, finalURL)
+	icon = upgradeHTTPToHTTPS(icon, f.allowHTTP)
 	if !allowedURL(icon, f.allowHTTP) {
 		icon = ""
 	}
@@ -249,7 +250,10 @@ const imageCheckTimeout = 10 * time.Second
 // 候補を、立っていれば有効と判定した最初の候補を返す。rejected は無効と判定した候補と、その理由。
 func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (image string, rejected []error) {
 	for _, candidate := range candidates {
-		if candidate == "" {
+		// http が許されていなければ、記事のリンクと同じく https に直す。投稿の画像は画像
+		// プロキシが取りに行くので、http のままでは暗号化されない通信が残る
+		candidate = upgradeHTTPToHTTPS(candidate, f.allowHTTP)
+		if !allowedURL(candidate, f.allowHTTP) {
 			continue
 		}
 		if !f.verifyImages {
@@ -269,8 +273,8 @@ func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (ima
 // 今たまたま取得できないだけだから。応答の本文は読まない。
 func (f articleFetcher) checkImage(ctx context.Context, imageURL string) error {
 	parsedURL, err := url.Parse(imageURL)
-	if err != nil || !isAllowedHTTPURL(parsedURL, true) {
-		return errors.New("not an http or https URL")
+	if err != nil || !isAllowedHTTPURL(parsedURL, f.allowHTTP) {
+		return errors.New("not an allowed http or https URL")
 	}
 	ctx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
 	defer cancel()
@@ -458,9 +462,10 @@ func articleLink(feedURL, link string, allowHTTP bool) string {
 	return upgradeHTTPToHTTPS(absoluteURL(feedURL, link), allowHTTP)
 }
 
-// upgradeHTTPToHTTPS は、http が許されていないとき、http のリンクを https にする。https で
-// 配信しているのに記事へ http でリンクするフィードがあり、そのままでは記事ページを読めず
-// 画像が付かない。http を許しているときは、それが選んだ形なので変えない。
+// upgradeHTTPToHTTPS は、http が許されていないとき、http の URL を https にする。記事の
+// リンク、投稿の画像、サイトのアイコンに使う。https で配信しているのに http で書くフィードや
+// ページがあり、そのままでは記事ページを読めず、画像やアイコンは暗号化されない通信で取りに
+// 行かれる。http を許しているときは、それが選んだ形なので変えない。
 func upgradeHTTPToHTTPS(link string, allowHTTP bool) string {
 	if allowHTTP {
 		return link

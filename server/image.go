@@ -47,7 +47,7 @@ func selectPostMedia(ctx context.Context, fetcher articleFetcher, item *gofeed.I
 
 // feedIconURL は、サイトのルートの /favicon.ico を返す。
 func feedIconURL(feedLink string, allowHTTP bool) string {
-	u, err := url.Parse(feedLink)
+	u, err := url.Parse(upgradeHTTPToHTTPS(feedLink, allowHTTP))
 	if err != nil || !isAllowedHTTPURL(u, allowHTTP) {
 		return ""
 	}
