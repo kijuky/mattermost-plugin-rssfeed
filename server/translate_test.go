@@ -92,27 +92,36 @@ func TestTranslateError(t *testing.T) {
 }
 
 func TestTranslateDetectedLanguage(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(translateResponse{
-			TranslatedText:   "訳",
-			DetectedLanguage: &detectedLanguage{Language: "en", Confidence: 100},
-		})
-	}))
-	t.Cleanup(server.Close)
-
-	got, err := translate(context.Background(), server.URL, "", "auto", "ja", "text", "hello")
-	if err != nil {
-		t.Fatalf("translate failed: %s", err)
-	}
-	if got.language != "en" {
-		t.Errorf("got the detected language %q, want %q", got.language, "en")
+	for _, test := range []struct {
+		confidence float64
+		want       string
+	}{
+		{100, "en"},
+		// 判定できないとき、LibreTranslate は en を confidence 0 で返す
+		{0, ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			json.NewEncoder(w).Encode(translateResponse{
+				TranslatedText:   "訳",
+				DetectedLanguage: &detectedLanguage{Language: "en", Confidence: test.confidence},
+			})
+		}))
+		got, err := translate(context.Background(), server.URL, "", "auto", "ja", "text", "hello")
+		server.Close()
+		if err != nil {
+			t.Fatalf("translate failed: %s", err)
+		}
+		if got.language != test.want {
+			t.Errorf("confidence %v: got the detected language %q, want %q", test.confidence, got.language, test.want)
+		}
 	}
 }
 
 // echoServer は受け取った文に印を付けて訳文として返し、受け取った要求を順に残す。source が
-// "auto" の要求には、detected を判定した言語として返す。status が 200 でなければ、本文
-// （format が "html"）の要求にだけ status を返す。
-func echoServer(t *testing.T, detected string, status int) (*httptest.Server, *[]translateRequest) {
+// "auto" の要求には、本文（format が "html"）なら bodyLanguage、タイトルなら titleLanguage を
+// 判定した言語として返す。空なら、判定できなかったとして en を confidence 0 で返す。status が
+// 200 でなければ、本文の要求にだけ status を返す。
+func echoServer(t *testing.T, bodyLanguage, titleLanguage string, status int) (*httptest.Server, *[]translateRequest) {
 	t.Helper()
 	var received []translateRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +136,14 @@ func echoServer(t *testing.T, detected string, status int) (*httptest.Server, *[
 		}
 		response := translateResponse{TranslatedText: "translated: " + request.Q}
 		if request.Source == "auto" {
-			response.DetectedLanguage = &detectedLanguage{Language: detected, Confidence: 100}
+			language := titleLanguage
+			if request.Format == "html" {
+				language = bodyLanguage
+			}
+			response.DetectedLanguage = &detectedLanguage{Language: language, Confidence: 100}
+			if language == "" {
+				response.DetectedLanguage = &detectedLanguage{Language: "en", Confidence: 0}
+			}
 		}
 		json.NewEncoder(w).Encode(response)
 	}))
@@ -148,12 +164,13 @@ func TestTranslateItem(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		feedLanguage string
-		detected     string
-		status       int
-		title, body  string
-		wantTitle    string
-		wantBody     string
-		wantRequests []string
+		// bodyLanguage と titleLanguage はサービスが判定する言語。空は判定できないこと
+		bodyLanguage, titleLanguage string
+		status                      int
+		title, body                 string
+		wantTitle                   string
+		wantBody                    string
+		wantRequests                []string
 	}{
 		{
 			name:         "言語を書いた外国語のフィードは、その言語で両方を訳す",
@@ -163,38 +180,68 @@ func TestTranslateItem(t *testing.T) {
 			wantRequests: []string{"<p>Text</p>/en", "Title/en"},
 		},
 		{
-			name:     "言語の無いフィードは、本文で判定した言語でタイトルを訳す",
-			detected: "en", status: http.StatusOK,
+			name:         "言語の無いフィードは、本文で判定した言語でタイトルを訳す",
+			bodyLanguage: "en", titleLanguage: "en", status: http.StatusOK,
 			title: "Title", body: "<p>Text</p>",
 			wantTitle: "translated: Title", wantBody: "translated: <p>Text</p>",
 			wantRequests: []string{"<p>Text</p>/auto", "Title/en"},
 		},
 		{
 			// 漢字の多い短い見出しは、それだけでは英語と判定され、訳されて壊れる
-			name:     "言語の無いフィードの本文が訳す先の言語なら、タイトルも本文も訳さない",
-			detected: "ja", status: http.StatusOK,
+			name:         "言語の無いフィードの本文が訳す先の言語なら、タイトルも本文も訳さない",
+			bodyLanguage: "ja", titleLanguage: "en", status: http.StatusOK,
 			title: "羽田航空機衝突事故 運安委検証結果", body: "<p>運輸安全委員会が当時の状況を再現しました。</p>",
 			wantTitle: "羽田航空機衝突事故 運安委検証結果", wantBody: "<p>運輸安全委員会が当時の状況を再現しました。</p>",
 			wantRequests: []string{"<p>運輸安全委員会が当時の状況を再現しました。</p>/auto"},
 		},
 		{
 			// 要約がタイトルの繰り返しの項目には、訳す本文が残らない
-			name:     "本文が空なら、タイトルの言語はサービスが判定する",
-			detected: "en", status: http.StatusOK,
+			name:          "本文が空なら、タイトルの言語はサービスが判定する",
+			titleLanguage: "en", status: http.StatusOK,
 			title: "Title", body: "",
 			wantTitle: "translated: Title", wantBody: "",
 			wantRequests: []string{"Title/auto"},
 		},
 		{
-			name:     "本文を訳せなければ、本文は元のままにし、タイトルの言語はサービスが判定する",
-			detected: "en", status: http.StatusInternalServerError,
+			name:         "本文を訳せなければ、本文は元のままにし、タイトルの言語はサービスが判定する",
+			bodyLanguage: "en", titleLanguage: "en", status: http.StatusInternalServerError,
 			title: "Title", body: "<p>Text</p>",
 			wantTitle: "translated: Title", wantBody: "<p>Text</p>",
 			wantRequests: []string{"<p>Text</p>/auto", "Title/auto"},
 		},
+		{
+			// 画像だけの本文は言語を判定できない。en と判定されたものとして日本語の見出しを
+			// 訳すと「結果 は は は」のように壊れる
+			name:          "本文で判定できなければ、本文は元のままにし、タイトルで判定する",
+			titleLanguage: "ja", status: http.StatusOK,
+			title: "羽田航空機衝突事故 運安委検証結果", body: `<p><img src="https://example.com/photo.jpg" /></p>`,
+			wantTitle: "羽田航空機衝突事故 運安委検証結果", wantBody: `<p><img src="https://example.com/photo.jpg" /></p>`,
+			wantRequests: []string{`<p><img src="https://example.com/photo.jpg" /></p>/auto`, "羽田航空機衝突事故 運安委検証結果/auto"},
+		},
+		{
+			name:          "本文で判定できず、タイトルが外国語なら、タイトルだけ訳す",
+			titleLanguage: "en", status: http.StatusOK,
+			title: "Title", body: `<p><img src="https://example.com/photo.jpg" /></p>`,
+			wantTitle: "translated: Title", wantBody: `<p><img src="https://example.com/photo.jpg" /></p>`,
+			wantRequests: []string{`<p><img src="https://example.com/photo.jpg" /></p>/auto`, "Title/auto"},
+		},
+		{
+			name:   "本文でもタイトルでも判定できなければ、どちらも元のまま",
+			status: http.StatusOK,
+			title:  "Rust 2.0", body: `<a href="https://example.com/article">https://example.com/article</a>`,
+			wantTitle: "Rust 2.0", wantBody: `<a href="https://example.com/article">https://example.com/article</a>`,
+			wantRequests: []string{`<a href="https://example.com/article">https://example.com/article</a>/auto`, "Rust 2.0/auto"},
+		},
+		{
+			name:          "本文が空で、タイトルが訳す先の言語なら、タイトルは元のまま",
+			titleLanguage: "ja", status: http.StatusOK,
+			title: "羽田航空機衝突事故 運安委検証結果", body: "",
+			wantTitle: "羽田航空機衝突事故 運安委検証結果", wantBody: "",
+			wantRequests: []string{"羽田航空機衝突事故 運安委検証結果/auto"},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			server, received := echoServer(t, test.detected, test.status)
+			server, received := echoServer(t, test.bodyLanguage, test.titleLanguage, test.status)
 			p := &RSSFeedPlugin{}
 			p.SetAPI(&fakeKV{})
 			config := &configuration{TranslateEndpoint: server.URL, TranslateTarget: "ja"}
