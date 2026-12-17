@@ -22,6 +22,9 @@ type configuration struct {
 	TitleSimilarityThreshold optionalInt
 	AllowHTTP                bool
 	UserAgent                string
+	VerifyImages             bool
+	// FetchArticlePages は未設定なら nil。既定はオン（fetchArticlePages）
+	FetchArticlePages *bool
 
 	TranslateEndpoint string
 	TranslateAPIKey   string
@@ -36,6 +39,12 @@ const defaultMaxTitleLength = 30
 
 // defaultTitleSimilarityThreshold は、似かたのしきい値が設定されていないときの値。
 const defaultTitleSimilarityThreshold = 70
+
+// fetchArticlePages は、投稿の画像とアイコンのために記事ページを取得するかを返す。未設定なら
+// 取得する。設定を足す前からの動きを変えないため。
+func (c *configuration) fetchArticlePages() bool {
+	return c.FetchArticlePages == nil || *c.FetchArticlePages
+}
 
 // translateEnabled は、投稿を訳すかどうかを返す。訳す先の言語とエンドポイントの両方が要る。
 func (c *configuration) translateEnabled() bool {
@@ -144,7 +153,7 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 	p.setConfiguration(configuration)
 
-	// 心拍のループを起こし、新しい間隔をすぐ効かせる。OnActivate の前は channel が nil で、
+	// 定期実行のループを起こし、新しい間隔をすぐ効かせる。OnActivate の前は channel が nil で、
 	// nil への送信は default に落ちる。
 	select {
 	case p.configChanged <- struct{}{}:
@@ -156,7 +165,7 @@ func (p *RSSFeedPlugin) OnConfigurationChange() error {
 
 // ConfigurationWillBeSaved は、使えない Heartbeat の値の保存を断る。黙って既定の間隔に
 // するのではなく、システムコンソールの保存ボタンの横にエラーを出すため。設定ファイルを
-// 直接書き換えたときはこのフックを通らないので、心拍のループも既定の間隔に戻す。
+// 直接書き換えたときはこのフックを通らないので、定期実行のループも既定の間隔に戻す。
 func (p *RSSFeedPlugin) ConfigurationWillBeSaved(newCfg *model.Config) (*model.Config, error) {
 	if newCfg == nil || newCfg.PluginSettings.Plugins == nil {
 		return nil, nil

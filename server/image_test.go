@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 )
@@ -12,12 +16,16 @@ import (
 func TestSelectPostMediaImage(t *testing.T) {
 	var articleHits int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/article" {
+		switch r.URL.Path {
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
+		case "/twitter":
+			w.Write([]byte(`<html><head><meta name="twitter:image" content="https://example.com/twitter.png"></head></html>`))
+		default:
 			http.NotFound(w, r)
 			return
 		}
 		articleHits++
-		w.Write([]byte(`<html><head><meta property="og:image" content="https://example.com/og.png"></head></html>`))
 	}))
 	defer server.Close()
 
@@ -39,36 +47,28 @@ func TestSelectPostMediaImage(t *testing.T) {
 		wantErr  bool
 	}{
 		{
-			"the feed image is preferred over the article and body images",
+			"the feed image is preferred over the article page",
 			itemWithLink("/article", descriptionWithImage+enclosure), "https://example.com/enclosure.png", 1, false,
 		},
 		{
-			// 記事ページの og:image は項目の HTML の画像より先。フィードは記事の写真より前に
-			// 著者のアバターやサイトのアイコンを置くことが多い
-			"the og:image comes before the image in the item",
+			// 項目の HTML の画像は使わない。フィードは記事の写真より前に著者のアバターや
+			// サイトのアイコンを置くことが多い
+			"the og:image is used when the feed names no image",
 			itemWithLink("/article", descriptionWithImage), "https://example.com/og.png", 1, false,
 		},
 		{
-			"the article page's og:image is used when the feed and the item name none",
-			itemWithLink("/article", ""), "https://example.com/og.png", 1, false,
+			"the twitter:image is used when the page has no og:image",
+			itemWithLink("/twitter", ""), "https://example.com/twitter.png", 1, false,
 		},
 		{
-			// 項目の HTML の画像は、記事ページを読めなかったときの最後の手。ログのために
-			// エラーも返す
-			"the image in the item is the last resort",
-			itemWithLink("/missing", descriptionWithImage), "https://example.com/desc.png", 0, true,
+			// 記事ページを読めなければ画像は無い。ログのためにエラーを返す
+			"no image when the article page cannot be read",
+			itemWithLink("/missing", descriptionWithImage), "", 0, true,
 		},
 		{
-			// リンクが無ければ読む記事ページも無いので、項目の HTML の画像しか残らない
-			"the image in the item is used without a link",
+			"no image without a feed image and a link",
 			parse(t, `<rss version="2.0"><channel><title>Example</title>
 <item><title>Item</title>`+descriptionWithImage+`</item>
-</channel></rss>`).Items[0], "https://example.com/desc.png", 0, false,
-		},
-		{
-			"no image without an image and a link",
-			parse(t, `<rss version="2.0"><channel><title>Example</title>
-<item><title>Item</title><description>Text</description></item>
 </channel></rss>`).Items[0], "", 0, false,
 		},
 	}
@@ -193,49 +193,206 @@ func TestThumbnailURL(t *testing.T) {
 	}
 }
 
-func TestBodyImageURL(t *testing.T) {
-	// 画像は content にも description にもあり、フィードのサイトのパスで書かれることもある。
-	// Mattermost にはそれがどこのパスか分からないので、フィードの URL から見た絶対 URL にする
-	cases := []struct {
-		name    string
-		source  string
-		feedURL string
-		want    string
+// imageServer は、パスごとに決まった答えを返す画像のサーバー。
+func imageServer(t *testing.T, hits *[]string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits = append(*hits, r.URL.Path)
+		switch r.URL.Path {
+		case "/ok.png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("png"))
+		case "/page.html":
+			// 画像の代わりに 200 で HTML を返すサイトもある
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte("<html></html>"))
+		case "/limited.png":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/down.png":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/article":
+			w.Write([]byte(`<html><head><meta property="og:image" content="/missing.png"><meta name="twitter:image" content="/ok.png"></head></html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestPickImage(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	verifying := testFetcher()
+	verifying.verifyImages = true
+
+	for _, test := range []struct {
+		name         string
+		fetcher      articleFetcher
+		candidates   []string
+		want         string
+		wantHits     []string
+		wantRejected int
 	}{
 		{
-			"path in the content",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="/blog/images/2026/11/calendar.jpg" /></content></entry>
-</feed>`,
-			"https://example.com/blog/atom.xml",
-			"https://example.com/blog/images/2026/11/calendar.jpg",
+			"without verifying, the first candidate is used as it is",
+			testFetcher(), []string{"", "/missing.png", "/ok.png"},
+			"/missing.png", nil, 0,
 		},
 		{
-			"path relative to the feed",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary>Summary</summary><content type="html"><img src="images/thumb.png" /></content></entry>
-</feed>`,
-			"https://example.com/blog/atom.xml",
-			"https://example.com/blog/images/thumb.png",
+			"an image that answers 404 is skipped",
+			verifying, []string{"", "/missing.png", "/ok.png"},
+			"/ok.png", []string{"/missing.png", "/ok.png"}, 1,
 		},
 		{
-			// gofeed は Atom の項目の画像を探さない。content にあることが多いが、description
-			// も探す
-			"absolute image in the description",
-			`<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title>
-<entry><id>1</id><title>Item</title><summary><![CDATA[<img src="https://example.com/desc.png" />]]></summary></entry>
-</feed>`,
-			"https://example.com/feed.xml",
-			"https://example.com/desc.png",
+			"a page that is not an image is skipped",
+			verifying, []string{"/page.html", "/ok.png"},
+			"/ok.png", []string{"/page.html", "/ok.png"}, 1,
 		},
-	}
-	for _, c := range cases {
-		if got := bodyImageURL(parse(t, c.source).Items[0], c.feedURL); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		{
+			// 画像のサーバーが要求の多さを断っただけで、画像はある
+			"an image that answers 429 is used",
+			verifying, []string{"/limited.png", "/ok.png"},
+			"/limited.png", []string{"/limited.png"}, 0,
+		},
+		{
+			"an image that answers 5xx is used",
+			verifying, []string{"/down.png", "/ok.png"},
+			"/down.png", []string{"/down.png"}, 0,
+		},
+		{
+			"no image when none opens",
+			verifying, []string{"/missing.png", "/page.html"},
+			"", []string{"/missing.png", "/page.html"}, 2,
+		},
+	} {
+		hits = nil
+		candidates := []string{}
+		for _, candidate := range test.candidates {
+			if candidate != "" {
+				candidate = server.URL + candidate
+			}
+			candidates = append(candidates, candidate)
+		}
+		want := ""
+		if test.want != "" {
+			want = server.URL + test.want
+		}
+		image, rejected := test.fetcher.pickImage(t.Context(), candidates)
+		if image != want {
+			t.Errorf("%s: got %q, want %q", test.name, image, want)
+		}
+		if !slices.Equal(hits, test.wantHits) {
+			t.Errorf("%s: requested %q, want %q", test.name, hits, test.wantHits)
+		}
+		if len(rejected) != test.wantRejected {
+			t.Errorf("%s: rejected %v, want %d", test.name, rejected, test.wantRejected)
 		}
 	}
+}
 
-	if got := bodyImageURL(parse(t, rss1Feed).Items[0], "https://example.com/feed.xml"); got != "" {
-		t.Errorf("expected no image, got %q", got)
+// VerifyImages がオンなら、フィードの画像が無効なら og:image、それも無効なら
+// twitter:image に移る。
+func TestSelectPostMediaVerifiesImages(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	fetcher := testFetcher()
+	fetcher.verifyImages = true
+
+	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="`+server.URL+`/feed-missing.png" type="image/png" length="0"/></item>
+</channel></rss>`).Items[0]
+	media, err := selectPostMedia(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL, articleFetchAttempts)
+	if err != nil {
+		t.Fatalf("selectPostMedia failed: %s", err)
+	}
+	if media.image != server.URL+"/ok.png" {
+		t.Errorf("got %q, want the twitter:image", media.image)
+	}
+	if len(media.rejectedImages) != 2 {
+		t.Errorf("rejected %v, want the feed image and the og:image", media.rejectedImages)
+	}
+}
+
+// 画像の検証で、時間が経てば解消するエラーは有効とみなし、解消しないエラーは次の候補へ進む。
+func TestPickImageTransientErrors(t *testing.T) {
+	var hits []string
+	server := imageServer(t, &hits)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + closed.Addr().String() + "/image.png"
+	closed.Close()
+	fetcher := testFetcher()
+	fetcher.verifyImages = true
+
+	if image, rejected := fetcher.pickImage(t.Context(), []string{refused, server.URL + "/ok.png"}); image != refused || len(rejected) != 0 {
+		t.Errorf("connection refused: got %q, rejected %v; want the refused image as valid", image, rejected)
+	}
+	if image, rejected := fetcher.pickImage(t.Context(), []string{"https://no-such-host.invalid/image.png", server.URL + "/ok.png"}); image != server.URL+"/ok.png" || len(rejected) != 1 {
+		t.Errorf("domain that does not exist: got %q, rejected %v; want the next candidate", image, rejected)
+	}
+}
+
+// 記事ページが時間が経てば解消するエラーを返したら、画像なしで投稿してバックフィルに回す。
+// 解消しないエラーなら回さない。待機時間を設定するのは 429 だけ。
+func TestReadArticleDefersTransientErrors(t *testing.T) {
+	for _, tt := range []struct {
+		status       int
+		wantDeferred bool
+		wantLimited  bool
+	}{
+		{http.StatusTooManyRequests, true, true},
+		{http.StatusServiceUnavailable, true, false},
+		{http.StatusNotFound, false, false},
+	} {
+		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
+			shortRetryDelay(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			defer server.Close()
+			p := &RSSFeedPlugin{pacer: newHostPacer()}
+			item := &gofeed.Item{Link: server.URL + "/article"}
+
+			_, host, deferred, err := p.readArticle(t.Context(), testFetcher(), item, server.URL+"/feed.xml", server.URL)
+			if err == nil {
+				t.Fatal("readArticle succeeded")
+			}
+			if deferred != tt.wantDeferred {
+				t.Errorf("deferred = %t, want %t", deferred, tt.wantDeferred)
+			}
+			if _, _, ok := p.pacer.reserve(host, time.Now()); ok == tt.wantLimited {
+				t.Errorf("the host can be fetched again: %t, want %t", ok, !tt.wantLimited)
+			}
+		})
+	}
+}
+
+// 設定で記事ページを取得しないなら、記事ページに要求を出さず、バックフィルにも回さない。
+func TestReadArticleWithoutFetchingPages(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	p := &RSSFeedPlugin{pacer: newHostPacer()}
+	fetcher := testFetcher()
+	fetcher.fetchPages = false
+	item := parse(t, `<rss version="2.0"><channel><title>Example</title>
+<item><title>Item</title><link>`+server.URL+`/article</link><enclosure url="https://example.com/feed.png" type="image/png" length="0"/></item>
+</channel></rss>`).Items[0]
+
+	media, host, deferred, err := p.readArticle(t.Context(), fetcher, item, server.URL+"/feed.xml", server.URL)
+	if err != nil || deferred || host != "" || requests != 0 {
+		t.Errorf("err %v, deferred %t, host %q, requests %d; want no request and nothing deferred", err, deferred, host, requests)
+	}
+	if media.image != "https://example.com/feed.png" {
+		t.Errorf("image %q, want the feed image", media.image)
+	}
+	if media.icon != server.URL+"/favicon.ico" {
+		t.Errorf("icon %q, want the site's favicon", media.icon)
 	}
 }

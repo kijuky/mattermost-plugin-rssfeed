@@ -8,23 +8,24 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 )
 
-// imageBackfillKey は、画像を待つ投稿の列を入れる KV のキー。
+// imageBackfillKey は、バックフィルキューを入れる KV のキー。
 const imageBackfillKey = "image_backfill"
 
 // imageBackfillMaxAge は投稿が画像を待つ長さ。1 日遅れの画像は、投稿を編集してまで足す
 // 値打ちが無い。
 const imageBackfillMaxAge = 24 * time.Hour
 
-// imageBackfillMaxEntries は列の上限。二度と答えないサイトが列を際限なく伸ばさないように。
+// imageBackfillMaxEntries はキューの上限。応答しないホストの投稿でキューが際限なく伸びないように。
 // 古いものから捨てる。
 const imageBackfillMaxEntries = 500
 
-// imageBackfillTick は、次の取得の番が来たサイトを探す間隔。サイトごとの間隔は hostPacer が
-// 決め、これは遅れの上限を決めるだけ。
+// imageBackfillTick はバックフィルキューを走査する間隔。ホストごとの取得の間隔は hostPacer が
+// 決め、これは遅延の上限を決めるだけ。
 const imageBackfillTick = 15 * time.Second
 
-// imageBackfill は、サイトが 429 を返したか、429 の後で休ませていたため（hostPacer）、画像
-// 無しで作った投稿。後でサイトのゆっくりした間隔で記事ページを読み、投稿に画像を足す。
+// imageBackfill は、記事ページを取得できずに画像なしで作った投稿。原因は、時間が経てば解消する
+// エラー（isTransient）か、ホストが 429 後の待機時間内だったこと（hostPacer）。後で記事ページを
+// 取得し直し、投稿に画像を追加する。
 type imageBackfill struct {
 	PostID string `json:"post_id"`
 	Link   string `json:"link"`
@@ -34,7 +35,7 @@ type imageBackfill struct {
 }
 
 // pruneImageBackfill は、imageBackfillMaxAge より古いものと、imageBackfillMaxEntries を
-// 超えた古いものを列から除く。
+// 超えた古いものをキューから除く。
 func pruneImageBackfill(queue []imageBackfill, now time.Time) []imageBackfill {
 	cutoff := now.Add(-imageBackfillMaxAge).UnixMilli()
 	kept := []imageBackfill{}
@@ -49,7 +50,7 @@ func pruneImageBackfill(queue []imageBackfill, now time.Time) []imageBackfill {
 	return kept
 }
 
-// nextImageBackfill は、サイトごとに列の最も古いものを返す。1 回の巡回で、1 つのサイトから
+// nextImageBackfill は、ホストごとにキューの最も古いものを返す。1 回の走査で、1 つのホストから
 // 取得するのは 1 ページまで。
 func nextImageBackfill(queue []imageBackfill) []imageBackfill {
 	seen := map[string]bool{}
@@ -64,7 +65,7 @@ func nextImageBackfill(queue []imageBackfill) []imageBackfill {
 	return next
 }
 
-// withoutImageBackfill は、postID のものを除いた列を返す。
+// withoutImageBackfill は、postID のものを除いたキューを返す。
 func withoutImageBackfill(queue []imageBackfill, postID string) []imageBackfill {
 	kept := []imageBackfill{}
 	for _, entry := range queue {
@@ -88,7 +89,7 @@ func postWithImage(post *model.Post, image string) (*model.Post, bool) {
 	return updated, true
 }
 
-// loadImageBackfill は列を読む。呼ぶ側が backfillLock を持つ。
+// loadImageBackfill はキューを読む。呼ぶ側が backfillLock を持つ。
 func (p *RSSFeedPlugin) loadImageBackfill() ([]imageBackfill, error) {
 	value, appErr := p.API.KVGet(imageBackfillKey)
 	if appErr != nil {
@@ -104,7 +105,7 @@ func (p *RSSFeedPlugin) loadImageBackfill() ([]imageBackfill, error) {
 	return queue, nil
 }
 
-// storeImageBackfill は列を書く。呼ぶ側が backfillLock を持つ。
+// storeImageBackfill はキューを書く。呼ぶ側が backfillLock を持つ。
 func (p *RSSFeedPlugin) storeImageBackfill(queue []imageBackfill) error {
 	value, err := json.Marshal(queue)
 	if err != nil {
@@ -116,8 +117,9 @@ func (p *RSSFeedPlugin) storeImageBackfill(queue []imageBackfill) error {
 	return nil
 }
 
-// queueImageBackfill は投稿を、画像を待つ列に足す。
-func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
+// queueImageBackfill は投稿をバックフィルキューに追加する。cause は記事ページの取得の
+// エラーで、ホストが 429 後の待機時間内で取得しなかったときは nil。
+func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill, cause error) {
 	p.backfillLock.Lock()
 	defer p.backfillLock.Unlock()
 	queue, err := p.loadImageBackfill()
@@ -125,17 +127,40 @@ func (p *RSSFeedPlugin) queueImageBackfill(entry imageBackfill) {
 		p.API.LogError("failed to read the posts waiting for an image", "error", err.Error())
 		return
 	}
-	queue = pruneImageBackfill(append(queue, entry), time.Now())
-	if err := p.storeImageBackfill(queue); err != nil {
+	queue = append(queue, entry)
+	kept := pruneImageBackfill(queue, time.Now())
+	if err := p.storeImageBackfill(kept); err != nil {
 		p.API.LogError("failed to store the posts waiting for an image", "error", err.Error())
 		return
 	}
-	p.API.LogInfo("the site asked for fewer requests; the image will be added to the post later",
+	p.logDroppedImageBackfill(queue, kept)
+	reason := "the host is in its wait time after a 429"
+	if cause != nil {
+		reason = cause.Error()
+	}
+	p.API.LogInfo("the article page cannot be fetched for now; the image will be added to the post later",
 		"url", entry.Link,
-		"post_id", entry.PostID)
+		"post_id", entry.PostID,
+		"reason", reason)
 }
 
-// runImageBackfill は stop が閉じるまで、後回しにした画像を投稿に足す。
+// logDroppedImageBackfill は、queue にあって kept に無い投稿を、画像を追加できなかったとして
+// ログに出す。画像があるはずの投稿なので warn にする。
+func (p *RSSFeedPlugin) logDroppedImageBackfill(queue, kept []imageBackfill) {
+	keptIDs := map[string]bool{}
+	for _, entry := range kept {
+		keptIDs[entry.PostID] = true
+	}
+	for _, entry := range queue {
+		if !keptIDs[entry.PostID] {
+			p.API.LogWarn("gave up adding an image to a post because its article page could not be fetched in time",
+				"url", entry.Link,
+				"post_id", entry.PostID)
+		}
+	}
+}
+
+// runImageBackfill は stop が閉じるまで、バックフィルキューの投稿に画像を追加する。
 func (p *RSSFeedPlugin) runImageBackfill(stop <-chan struct{}) {
 	ticker := time.NewTicker(imageBackfillTick)
 	defer ticker.Stop()
@@ -149,15 +174,17 @@ func (p *RSSFeedPlugin) runImageBackfill(stop <-chan struct{}) {
 	}
 }
 
-// backfillImages は列を 1 回巡る。次の取得の番が来たサイトごとに、最も古い投稿の記事ページを
-// 読み、画像を投稿に足す。
+// backfillImages はバックフィルキューを 1 回走査する。次回の取得時刻を過ぎたホストごとに、
+// 最も古い投稿の記事ページを取得し、投稿に画像を追加する。
 func (p *RSSFeedPlugin) backfillImages() {
 	p.backfillLock.Lock()
 	queue, err := p.loadImageBackfill()
 	if err == nil {
 		pruned := pruneImageBackfill(queue, time.Now())
 		if len(pruned) != len(queue) {
-			err = p.storeImageBackfill(pruned)
+			if err = p.storeImageBackfill(pruned); err == nil {
+				p.logDroppedImageBackfill(queue, pruned)
+			}
 		}
 		queue = pruned
 	}
@@ -168,27 +195,52 @@ func (p *RSSFeedPlugin) backfillImages() {
 	}
 
 	fetcher := newArticleFetcher(p.getConfiguration())
+	if !fetcher.fetchPages {
+		// 設定で記事ページを取得しない間は、キューの投稿を取得し直さない。24 時間を超えた
+		// ものは上で削除する
+		return
+	}
 	for _, entry := range nextImageBackfill(queue) {
-		// 列にあるサイトは、プラグインの前回の起動の間に 429 を返したかもしれない。今回の
-		// 起動でまだ 429 を見ていなくても、ゆっくり取得する。
+		// キューにあるホストは、記事ページの取得に失敗したことがある。プラグインの再起動の
+		// 前に 429 を返したかもしれないので、今回の起動で 429 を受けていなくても、
+		// limitedHostGap の間隔で取得する。
 		p.pacer.markLimited(entry.Host)
 		if _, _, ok := p.pacer.reserve(entry.Host, time.Now()); !ok {
 			continue
 		}
-		page, fetchErr := fetcher.fetch(context.Background(), entry.Link, 1)
+		ctx := context.Background()
+		page, fetchErr := fetcher.fetch(ctx, entry.Link, 1)
 		if p.pacer.record(entry.Host, fetchErr, time.Now()) {
 			continue
 		}
-		if fetchErr != nil && !isPermanentFailure(fetchErr) {
+		if fetchErr != nil && isTransient(fetchErr) {
 			// 後の巡回で試し直す
 			continue
 		}
-		if fetchErr == nil && page.image != "" {
-			p.addImageToPost(entry, page.image)
-		} else {
-			p.API.LogInfo("no image found for a post waiting for one",
+		switch {
+		case fetchErr != nil:
+			p.API.LogWarn("gave up adding an image to a post because the article page cannot be fetched",
 				"url", entry.Link,
-				"post_id", entry.PostID)
+				"post_id", entry.PostID,
+				"error", fetchErr.Error())
+		default:
+			image, rejected := fetcher.pickImage(ctx, page.images)
+			for _, err := range rejected {
+				p.API.LogInfo("an image candidate is not valid; tried the next one", "url", entry.Link, "error", err.Error())
+			}
+			switch {
+			case image != "":
+				p.addImageToPost(entry, image)
+			case len(rejected) > 0:
+				p.API.LogWarn("gave up adding an image to a post because no image candidate is valid",
+					"url", entry.Link,
+					"post_id", entry.PostID)
+			default:
+				// 記事ページが画像を示していない。画像を出さないサイトでは普通のこと
+				p.API.LogInfo("the article page names no image for a post waiting for one",
+					"url", entry.Link,
+					"post_id", entry.PostID)
+			}
 		}
 		p.removeImageBackfill(entry.PostID)
 	}
@@ -217,7 +269,7 @@ func (p *RSSFeedPlugin) addImageToPost(entry imageBackfill, image string) {
 	p.API.LogInfo("added the image to a post", "url", entry.Link, "post_id", entry.PostID)
 }
 
-// removeImageBackfill は postID のものを列から除く。
+// removeImageBackfill は postID のものをキューから除く。
 func (p *RSSFeedPlugin) removeImageBackfill(postID string) {
 	p.backfillLock.Lock()
 	defer p.backfillLock.Unlock()

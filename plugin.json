@@ -56,6 +56,20 @@
                 "help_text": "The User-Agent header the plugin sends when it reads feeds and article pages. Some sites answer the plugin's own identifier with a 403; set a different value, such as a browser's User-Agent, there if a feed is refused. Leave empty to send the plugin's own identifier."
             },
             {
+                "key": "FetchArticlePages",
+                "display_name": "Fetch article pages for post images",
+                "type": "bool",
+                "default": true,
+                "help_text": "Most feeds name no image for their items, so the plugin reads each item's article page to take its og:image or twitter:image, its icon, and its date when the feed has none. Uncheck this box to stop reading article pages: posts then show only the images the feeds name, the site's /favicon.ico as the icon, and no image is added later. Defaults to on."
+            },
+            {
+                "key": "VerifyImages",
+                "display_name": "Check that post images open",
+                "type": "bool",
+                "default": false,
+                "help_text": "The image of a post is the image the feed gives the item, else the og:image of the article page, else its twitter:image. Check this box to download each of them in that order before posting, and to use the first one that answers with an image (an error that goes away with time, such as 429 Too Many Requests, a 5xx, a timeout or a refused connection, counts as one, since the image is likely there). A site may name an image that no longer exists, and the post then shows no picture. Each post costs up to three more requests. Defaults to off."
+            },
+            {
                 "key": "TranslateTarget",
                 "display_name": "Target language for translated posts",
                 "type": "text",

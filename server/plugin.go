@@ -16,21 +16,21 @@ type RSSFeedPlugin struct {
 
 	botUserID string
 
-	// pacer は記事ページの取得の間隔をサイトごとに数える。心拍とバックフィルの両方が使う。
+	// pacer は記事ページの取得の間隔をホストごとに管理する。定期実行とバックフィルの両方が使う。
 	pacer *hostPacer
 
-	// subscriptionsLock は KV の購読の一覧の読み書きを守る。一覧は 1 つの値なので、心拍の
+	// subscriptionsLock は KV の購読の一覧の読み書きを守る。一覧は 1 つの値なので、定期実行の
 	// 更新とコマンドの購読が重なると、片方の書き込みが消える。
 	subscriptionsLock sync.Mutex
 
-	// backfillLock は KV の画像待ちの投稿の列を守る。心拍が足し、バックフィルが取り出す。
+	// backfillLock は KV のバックフィルキューの読み書きを守る。定期実行が足し、バックフィルが取り出す。
 	backfillLock sync.Mutex
 
-	// configChanged は設定が変わったことを心拍のループに知らせる。短くした間隔を、今の待ちが
+	// configChanged は設定が変わったことを定期実行のループに知らせる。短くした間隔を、今の待ちが
 	// 終わるのを待たずに効かせるため。
 	configChanged chan struct{}
 
-	// stop はプラグインの停止で閉じ、心拍とバックフィルのループを終わらせる。
+	// stop はプラグインの停止で閉じ、定期実行とバックフィルのループを終わらせる。
 	stop chan struct{}
 }
 

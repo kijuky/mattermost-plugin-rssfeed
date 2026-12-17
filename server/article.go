@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/html"
@@ -38,8 +39,9 @@ func articleBackoff(attempt int) time.Duration {
 
 // articlePage は記事ページから読んだもの。
 type articlePage struct {
-	// image は og:image の URL
-	image string
+	// images は記事ページが示す画像の URL。og:image、twitter:image の順で、書かれていない
+	// ものは入らない
+	images []string
 	// icon は link rel="icon" などの URL
 	icon string
 	// date は応答の Date ヘッダー。フィードが時刻を持たない記事の時刻に使う
@@ -52,13 +54,19 @@ type articleFetcher struct {
 	client    *http.Client
 	allowHTTP bool
 	userAgent string
+	// verifyImages が立っていれば、画像の候補を実際に取得し、有効なものだけを使う
+	verifyImages bool
+	// fetchPages が立っていなければ、記事ページを取得しない。画像はフィードのものだけを使う
+	fetchPages bool
 }
 
 func newArticleFetcher(config *configuration) articleFetcher {
 	return articleFetcher{
-		client:    newArticleClient(config.AllowHTTP),
-		allowHTTP: config.AllowHTTP,
-		userAgent: config.fetchUserAgent(),
+		client:       newArticleClient(config.AllowHTTP),
+		allowHTTP:    config.AllowHTTP,
+		userAgent:    config.fetchUserAgent(),
+		verifyImages: config.VerifyImages,
+		fetchPages:   config.fetchArticlePages(),
 	}
 }
 
@@ -78,7 +86,7 @@ func (f articleFetcher) fetch(ctx context.Context, pageURL string, attempts int)
 			case <-time.After(articleBackoff(attempt - 1)):
 			}
 		}
-		page, retry, err := f.fetchOnce(ctx, pageURL)
+		page, err := f.fetchOnce(ctx, pageURL)
 		if err == nil {
 			return page, nil
 		}
@@ -86,37 +94,33 @@ func (f articleFetcher) fetch(ctx context.Context, pageURL string, attempts int)
 		if page.icon != "" {
 			found.icon = page.icon
 		}
-		if !retry {
+		if !isTransient(err) {
 			return found, err
 		}
 	}
 	return found, lastErr
 }
 
-// fetchOnce は記事ページを 1 回読む。bool は、取り直す価値のある失敗（429・5xx・途中で
-// 切れた本文）かどうか。
-func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articlePage, bool, error) {
+// fetchOnce は記事ページを 1 回読む。
+func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articlePage, error) {
 	parsedURL, err := url.Parse(pageURL)
 	if err != nil || !isAllowedHTTPURL(parsedURL, f.allowHTTP) {
-		return articlePage{}, false, errors.New("article page URL uses a disallowed scheme")
+		return articlePage{}, errors.New("article page URL uses a disallowed scheme")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return articlePage{}, false, err
+		return articlePage{}, err
 	}
 	req.Header.Set("User-Agent", f.userAgent)
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return articlePage{}, false, err
+		return articlePage{}, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		return articlePage{}, true, &statusError{status: resp.Status, code: resp.StatusCode}
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return articlePage{}, false, &statusError{status: resp.Status, code: resp.StatusCode}
+		return articlePage{}, &statusError{status: resp.Status, code: resp.StatusCode}
 	}
 
 	// リダイレクトされたときは、相対 URL をたどり着いたページから解決する
@@ -124,64 +128,99 @@ func (f articleFetcher) fetchOnce(ctx context.Context, pageURL string) (articleP
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
-	image, icon, err := articleMetadataInPage(resp.Body, finalURL)
+	images, icon, err := articleMetadataInPage(resp.Body, finalURL)
 	if !allowedURL(icon, f.allowHTTP) {
 		icon = ""
 	}
-	page := articlePage{image: image, icon: icon, date: resp.Header.Get("Date")}
+	page := articlePage{images: images, icon: icon, date: resp.Header.Get("Date")}
 	if err != nil {
-		// 本文が途中で切れた。接続が途中で切れるのは 429 や 5xx と同じく一時的なことが多い
-		return articlePage{icon: icon}, true, err
+		return articlePage{icon: icon}, &bodyCutError{err: err}
 	}
-	return page, false, nil
+	return page, nil
 }
 
-// articleMetadataInPage は本文から最初の og:image と icon を探し、pageURL から見た絶対 URL で
-// 返す。画像を見つける前に読み込みが失敗したときはエラーを返す。head が途中で切れたページを
-// 「画像の無いページ」と取り違えると、画像の無い投稿が何の跡も残さないため。画像を見つけた
-// 後の失敗は関係ないので捨てる。
-func articleMetadataInPage(body io.Reader, pageURL string) (string, string, error) {
+// articleMetadataInPage は本文から画像と icon を探し、絶対 URL で返す。画像は og:image、
+// twitter:image の順で、書かれているものだけを返す。相対 URL は、ページに base 要素があればその href から、無ければ
+// pageURL から解決する。画像を見つける前に読み込みが失敗したときはエラーを返す。head が途中で
+// 切れたページを「画像の無いページ」と取り違えると、画像の無い投稿が何の跡も残さないため。
+// 画像を見つけた後の失敗は関係ないので捨てる。
+func articleMetadataInPage(body io.Reader, pageURL string) ([]string, string, error) {
 	tokenizer := html.NewTokenizer(io.LimitReader(body, maxArticleBody))
-	var image, icon string
+	var ogImage, twitterImage, icon, base string
+	result := func(err error) ([]string, string, error) {
+		baseURL := pageURL
+		if base != "" {
+			baseURL = absoluteURL(pageURL, base)
+		}
+		var images []string
+		for _, image := range []string{ogImage, twitterImage} {
+			if image != "" {
+				images = append(images, absoluteURL(baseURL, image))
+			}
+		}
+		if icon != "" {
+			icon = absoluteURL(baseURL, icon)
+		}
+		if len(images) > 0 {
+			err = nil
+		}
+		return images, icon, err
+	}
 	for {
 		switch tokenizer.Next() {
 		case html.ErrorToken:
-			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) && image == "" {
-				return image, icon, err
+			if err := tokenizer.Err(); err != nil && !errors.Is(err, io.EOF) {
+				return result(err)
 			}
-			return image, icon, nil
+			return result(nil)
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
-			switch {
-			case token.Data == "meta" && image == "":
-				if content := metaOGImage(token); content != "" {
-					image = absoluteURL(pageURL, content)
+			switch token.Data {
+			case "meta":
+				switch key, content := metaProperty(token); {
+				case content == "":
+				case key == "og:image" && ogImage == "":
+					ogImage = content
+				case key == "twitter:image" && twitterImage == "":
+					twitterImage = content
 				}
-			case token.Data == "link" && icon == "":
-				if href := linkIcon(token); href != "" {
-					icon = absoluteURL(pageURL, href)
+			case "link":
+				if href := linkIcon(token); href != "" && icon == "" {
+					icon = href
+				}
+			case "base":
+				// 最初の base 要素だけが効く
+				if href := attribute(token, "href"); href != "" && base == "" {
+					base = href
 				}
 			}
 		}
 	}
 }
 
-// metaOGImage は og:image の meta 要素の content を返す。property ではなく name に og:image を
-// 書くサイトもある。
-func metaOGImage(token html.Token) string {
-	isOGImage, content := false, ""
+// metaProperty は meta 要素の名前（小文字）と content を返す。名前は property に書く
+// サイトも name に書くサイトもある。
+func metaProperty(token html.Token) (string, string) {
+	key, content := "", ""
 	for _, attr := range token.Attr {
 		switch attr.Key {
 		case "property", "name":
-			isOGImage = strings.EqualFold(attr.Val, "og:image")
+			key = strings.ToLower(strings.TrimSpace(attr.Val))
 		case "content":
-			content = attr.Val
+			content = strings.TrimSpace(attr.Val)
 		}
 	}
-	if !isOGImage {
-		return ""
+	return key, content
+}
+
+// attribute は要素の name 属性の値を返す。
+func attribute(token html.Token, name string) string {
+	for _, attr := range token.Attr {
+		if attr.Key == name {
+			return strings.TrimSpace(attr.Val)
+		}
 	}
-	return content
+	return ""
 }
 
 // linkIcon はアイコンを指す link 要素の href を返す。
@@ -203,6 +242,65 @@ func linkIcon(token html.Token) string {
 	return ""
 }
 
+// imageCheckTimeout は画像 1 枚を確かめる上限。
+const imageCheckTimeout = 10 * time.Second
+
+// pickImage は candidates の順に、使う画像を選ぶ。verifyImages が立っていなければ最初の
+// 候補を、立っていれば有効と判定した最初の候補を返す。rejected は無効と判定した候補と、その理由。
+func (f articleFetcher) pickImage(ctx context.Context, candidates []string) (image string, rejected []error) {
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if !f.verifyImages {
+			return candidate, rejected
+		}
+		err := f.checkImage(ctx, candidate)
+		if err == nil {
+			return candidate, rejected
+		}
+		rejected = append(rejected, fmt.Errorf("%s: %w", candidate, err))
+	}
+	return "", rejected
+}
+
+// checkImage は imageURL を取得し、有効な画像かを確かめる。2xx で Content-Type が image/
+// なら有効。時間が経てば解消するエラー（isTransient）も有効とみなす。画像はあるはずで、
+// 今たまたま取得できないだけだから。応答の本文は読まない。
+func (f articleFetcher) checkImage(ctx context.Context, imageURL string) error {
+	parsedURL, err := url.Parse(imageURL)
+	if err != nil || !isAllowedHTTPURL(parsedURL, true) {
+		return errors.New("not an http or https URL")
+	}
+	ctx, cancel := context.WithTimeout(ctx, imageCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", f.userAgent)
+	resp, err := f.client.Do(req)
+	if err != nil {
+		if isTransient(err) {
+			return nil
+		}
+		return err
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isTransientStatus(resp.StatusCode) {
+			return nil
+		}
+		return fmt.Errorf("answered %s", resp.Status)
+	}
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "image/") {
+		return fmt.Errorf("answered %q, not an image", contentType)
+	}
+	return nil
+}
+
 // statusError は、記事ページが 2xx 以外で答えたこと。
 type statusError struct {
 	status string
@@ -219,12 +317,63 @@ func isTooManyRequests(err error) bool {
 	return errors.As(err, &statusErr) && statusErr.code == http.StatusTooManyRequests
 }
 
-// isPermanentFailure は、取り直しても結果が変わらない失敗（429 と 5xx 以外の応答）かどうかを
-// 返す。ネットワークのエラー・タイムアウト・途中で切れた本文・5xx は、時間を置けば通ることが
-// 多い。
-func isPermanentFailure(err error) bool {
+// bodyCutError は、記事ページの本文が途中で切れたこと。
+type bodyCutError struct {
+	err error
+}
+
+func (e *bodyCutError) Error() string {
+	return "article page body was cut short: " + e.err.Error()
+}
+
+func (e *bodyCutError) Unwrap() error {
+	return e.err
+}
+
+// isTransientStatus は、時間が経てば解消する HTTP ステータスかを返す。429 は要求が多すぎる
+// ことを、5xx はサーバーの障害を表し、どちらも後で取得し直せば通る。
+func isTransientStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
+}
+
+// isTransient は、err が時間が経てば解消するエラーかを返す。そうしたエラーで記事ページを
+// 取得できなかった投稿は、後で取得し直す（imageBackfill）。そうでないエラーは、取得し直しても
+// 結果が変わらない。
+//
+// 時間が経てば解消するもの：
+//   - 429 と 5xx の応答
+//   - タイムアウト
+//   - 接続の拒否・切断（サーバーの停止や再起動の間に起きる）、相手やネットワークに届かない
+//   - 応答の途中での切断（本文が途中で切れた、応答が返る前に接続が閉じた）
+//   - 名前解決の一時的な失敗
+//
+// 解消しないもの：4xx の応答、存在しないドメイン、証明書の検証の失敗、許していないスキームや
+// 公開されていない住所への接続、URL の誤り。
+func isTransient(err error) bool {
 	var statusErr *statusError
-	return errors.As(err, &statusErr) && statusErr.code != http.StatusTooManyRequests && statusErr.code < 500
+	if errors.As(err, &statusErr) {
+		return isTransientStatus(statusErr.code)
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return !dnsErr.IsNotFound && (dnsErr.IsTemporary || dnsErr.IsTimeout)
+	}
+	var bodyCut *bodyCutError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &bodyCut),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.As(err, &netErr) && netErr.Timeout(),
+		errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, syscall.ECONNRESET),
+		errors.Is(err, syscall.ECONNABORTED),
+		errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.ENETUNREACH),
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF):
+		return true
+	}
+	return false
 }
 
 // newArticleClient は、公開されていない住所には接続しない HTTP クライアントを返す。

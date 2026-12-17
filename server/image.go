@@ -9,7 +9,6 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	ext "github.com/mmcdole/gofeed/extensions"
-	"golang.org/x/net/html"
 )
 
 // postMedia は投稿に添える画像とアイコン、記事ページの Date ヘッダー。
@@ -17,36 +16,32 @@ type postMedia struct {
 	image string
 	icon  string
 	date  string
+	// rejectedImages は、無効と判定して使わなかった画像の候補と理由（VerifyImages）
+	rejectedImages []error
 }
 
-// selectPostMedia は投稿の画像とアイコンを選ぶ。画像は、フィードのサムネイル、記事ページの
-// og:image、項目の HTML の最初の画像の順に探す。項目の HTML を最後にするのは、記事の写真より
-// 前に著者のアバターやサイトのアイコンを置くフィードが多いため。アイコンは記事ページのものを
-// 使い、無ければサイトの /favicon.ico にする。
+// selectPostMedia は投稿の画像とアイコンを選ぶ。画像は、フィードが項目に付けた画像、無ければ
+// 記事ページの og:image、それも無ければ twitter:image を使う。VerifyImages がオンなら、
+// 候補を実際に取得し、無効なものは飛ばす。アイコンは記事ページのものを使い、無ければ
+// サイトの /favicon.ico にする。
 //
 // 記事ページは最大 attempts 回読む。0 なら読まず、フィードだけから選ぶ（サイトに要求を
 // 控えるよう言われたとき。hostPacer を参照）。記事ページを読めなかったときも、フィードから
 // 選べたものは返し、エラーはログのために返す。
 func selectPostMedia(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string, attempts int) (postMedia, error) {
-	media := postMedia{
-		image: thumbnailURL(item, feedURL),
-		icon:  feedIconURL(feedLink, fetcher.allowHTTP),
-	}
+	media := postMedia{icon: feedIconURL(feedLink, fetcher.allowHTTP)}
+	candidates := []string{thumbnailURL(item, feedURL)}
 	var pageErr error
 	if attempts > 0 && allowedURL(item.Link, fetcher.allowHTTP) {
 		page, err := fetcher.fetch(ctx, item.Link, attempts)
 		pageErr = err
-		if media.image == "" {
-			media.image = page.image
-		}
+		candidates = append(candidates, page.images...)
 		if page.icon != "" {
 			media.icon = page.icon
 		}
 		media.date = page.date
 	}
-	if media.image == "" {
-		media.image = bodyImageURL(item, feedURL)
-	}
+	media.image, media.rejectedImages = fetcher.pickImage(ctx, candidates)
 	return media, pageErr
 }
 
@@ -74,17 +69,6 @@ func thumbnailURL(item *gofeed.Item, feedURL string) string {
 	return absoluteURL(feedURL, image)
 }
 
-// bodyImageURL は、項目の HTML の最初の画像の絶対 URL を返す。Atom は画像を content に入れる
-// ことが多い。
-func bodyImageURL(item *gofeed.Item, feedURL string) string {
-	for _, body := range []string{item.Content, item.Description} {
-		if src := firstImage(body); src != "" {
-			return absoluteURL(feedURL, src)
-		}
-	}
-	return ""
-}
-
 // imageHints は、画像の URL を持っていそうな拡張要素の名前の一部。フィードごとに名前も名前空間も
 // 違うので、サイトを列挙せずに名前で探す。サムネイルはフィード自身が項目に選んだ画像なので、
 // ほかの画像の要素より先に探す。
@@ -102,27 +86,6 @@ func feedImage(item *gofeed.Item) string {
 		return item.Image.URL
 	}
 	return ""
-}
-
-// firstImage は HTML の最初の img 要素の src を返す。
-func firstImage(body string) string {
-	tokenizer := html.NewTokenizer(strings.NewReader(body))
-	for {
-		switch tokenizer.Next() {
-		case html.ErrorToken:
-			return ""
-		case html.StartTagToken, html.SelfClosingTagToken:
-			token := tokenizer.Token()
-			if token.Data != "img" {
-				continue
-			}
-			for _, attr := range token.Attr {
-				if attr.Key == "src" && attr.Val != "" {
-					return attr.Val
-				}
-			}
-		}
-	}
 }
 
 // extensionImage は、名前に hint を含む最初の拡張要素の URL を返す。名前空間の接頭辞は

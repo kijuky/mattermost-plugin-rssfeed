@@ -16,16 +16,16 @@ const hostGap = time.Second
 // ので、1 分に 1 件なら十分に下回る。
 const limitedHostGap = time.Minute
 
-// limitedHostPause は、429 を返したばかりのサイトを休ませる時間。429 が続くたびに倍にし、
-// maxLimitedHostPause で止める。取得に成功すると数え直す。
+// limitedHostPause は、429 を返したホストに設定する待機時間。429 が続くたびに 2 倍にし、
+// maxLimitedHostPause を上限にする。取得に成功すると初期値に戻す。
 const limitedHostPause = 10 * time.Minute
 
 const maxLimitedHostPause = 2 * time.Hour
 
-// hostPacer は記事ページの取得の間隔をサイトごとに数える。429 を返したことの無いサイトは、
-// 長くても hostGap 待てば取得できる。429 を返したサイトは limitedHostGap に 1 回までで、429 の
-// 直後はしばらく取得しない。今取得できない分は、呼んだ側が後回しにする（imageBackfill）。
-// 心拍とバックフィルが 1 つの hostPacer を同時に使う。
+// hostPacer は記事ページの取得の間隔をホストごとに管理する。429 を返したことの無いホストは、
+// 長くても hostGap 待てば取得できる。429 を返したホストは limitedHostGap に 1 回までで、429 の
+// 後は待機時間が過ぎるまで取得しない。取得できない分は、呼んだ側がバックフィルに回す
+// （imageBackfill）。定期実行とバックフィルが 1 つの hostPacer を同時に使う。
 type hostPacer struct {
 	mu    sync.Mutex
 	hosts map[string]*hostPace
@@ -36,7 +36,7 @@ type hostPace struct {
 	next time.Time
 	// limited はサイトが 429 を返したら立ち、プラグインが動いている間は立ったまま
 	limited bool
-	// pause は最後の 429 の後の休み。429 が続くたびに倍になる
+	// pause は最後の 429 の後の待機時間。429 が続くたびに 2 倍になる
 	pause time.Duration
 }
 
@@ -75,8 +75,7 @@ func (p *hostPacer) reserve(host string, now time.Time) (wait time.Duration, lim
 	return start.Sub(now), false, true
 }
 
-// markLimited は、休ませずに、host をこれからゆっくり取得するようにする。バックフィルの列に
-// あるサイトは、プラグインの前回の起動の間に 429 を返している。
+// markLimited は、待機時間を設定せずに、host への取得の間隔を limitedHostGap にする。
 func (p *hostPacer) markLimited(host string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -95,8 +94,8 @@ func (p *hostPacer) record(host string, err error, now time.Time) bool {
 	return false
 }
 
-// tooManyRequests は host が 429 を返したことを記録する。これからはゆっくり取得し、429 が
-// 続くたびに倍になる間は取得しない。
+// tooManyRequests は host が 429 を返したことを記録する。以後の取得の間隔を limitedHostGap に
+// し、待機時間（429 が続くたびに 2 倍）が過ぎるまで取得しない。
 func (p *hostPacer) tooManyRequests(host string, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -110,7 +109,7 @@ func (p *hostPacer) tooManyRequests(host string, now time.Time) {
 	pace.next = now.Add(pace.pause)
 }
 
-// succeeded は host の取得が答えられたことを記録する。次の 429 の休みは、倍ではなく
+// succeeded は host の取得が成功したことを記録する。次の 429 の待機時間は、2 倍ではなく
 // limitedHostPause に戻る。
 func (p *hostPacer) succeeded(host string) {
 	p.mu.Lock()

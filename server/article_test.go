@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +17,15 @@ import (
 // testFetcher は普通のクライアントで記事ページを読む。テストのサーバーはループバックで
 // 待ち受け、本番のクライアント（newArticleClient）はそこへ接続しないため。
 func testFetcher() articleFetcher {
-	return articleFetcher{client: http.DefaultClient, allowHTTP: true, userAgent: userAgent()}
+	return articleFetcher{client: http.DefaultClient, allowHTTP: true, userAgent: userAgent(), fetchPages: true}
+}
+
+// first は画像の候補の最初のもの。無ければ空。
+func first(images []string) string {
+	if len(images) == 0 {
+		return ""
+	}
+	return images[0]
 }
 
 // shortRetryDelay は試行の間の待ちを短くし、リトライのテストが待たないようにする。
@@ -85,8 +95,8 @@ func TestArticleFetcherFetch(t *testing.T) {
 	}
 	for pageURL, tc := range cases {
 		page, err := testFetcher().fetch(context.Background(), pageURL, articleFetchAttempts)
-		if page.image != tc.image {
-			t.Errorf("%s: got image %q, want %q", pageURL, page.image, tc.image)
+		if first(page.images) != tc.image {
+			t.Errorf("%s: got image %q, want %q", pageURL, first(page.images), tc.image)
 		}
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%s: error = %v, want error: %v", pageURL, err, tc.wantErr)
@@ -112,8 +122,8 @@ func TestArticleFetcherReadsTheDateHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.date != want || page.image != "https://example.com/og.png" {
-		t.Errorf("date %q, image %q; want %q and the og:image", page.date, page.image, want)
+	if page.date != want || first(page.images) != "https://example.com/og.png" {
+		t.Errorf("date %q, image %q; want %q and the og:image", page.date, first(page.images), want)
 	}
 	if hits != 1 {
 		t.Errorf("hits = %d, want 1", hits)
@@ -134,15 +144,75 @@ func (b *errBody) Read(p []byte) (int, error) {
 
 func TestArticleMetadataInPage(t *testing.T) {
 	plain := `<html><head><title>Item</title></head><body>text</body></html>`
-	if image, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); image != "" || icon != "" || err != nil {
-		t.Errorf("plain page: image %q, icon %q, error %v; want all empty", image, icon, err)
+	if images, icon, err := articleMetadataInPage(strings.NewReader(plain), "https://example.com/a"); len(images) != 0 || icon != "" || err != nil {
+		t.Errorf("plain page: images %q, icon %q, error %v; want all empty", images, icon, err)
 	}
 	if _, _, err := articleMetadataInPage(&errBody{data: "<html><head>"}, "https://example.com/a"); err == nil {
 		t.Error("body cut short before the metadata: want an error, got none")
 	}
-	image, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
-	if err != nil || image != "https://example.com/og.png" {
+	images, _, err := articleMetadataInPage(&errBody{data: `<html><head><meta property="og:image" content="https://example.com/og.png">`}, "https://example.com/a")
+	if image := first(images); err != nil || image != "https://example.com/og.png" {
 		t.Errorf("body cut short after the image: image %q, error %v; want the image and no error", image, err)
+	}
+}
+
+func TestArticleMetadataInPageImage(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		page    string
+		pageURL string
+		want    string
+	}{
+		{
+			// ページの中の順ではなく、og:image を先にする
+			"og:image comes before twitter:image",
+			`<meta name="twitter:image" content="https://example.com/twitter.png"><meta property="og:image" content="https://example.com/og.png">`,
+			"https://example.com/a", "https://example.com/og.png",
+		},
+		{
+			"twitter:image is used without og:image",
+			`<meta property="twitter:image" content="https://example.com/twitter.png">`,
+			"https://example.com/a", "https://example.com/twitter.png",
+		},
+		{
+			"name is accepted in place of property",
+			`<meta name="og:image" content="https://example.com/og.png">`,
+			"https://example.com/a", "https://example.com/og.png",
+		},
+		{
+			// ページの URL から見た相対パス。フォルダの中のページなら、そのフォルダから解決する
+			"a relative path resolves against the page",
+			`<meta property="og:image" content="images/ogp.jpg">`,
+			"https://example.com/saiyo/kokka1/page.html", "https://example.com/saiyo/kokka1/images/ogp.jpg",
+		},
+		{
+			"a root path resolves against the site",
+			`<meta name="twitter:image" content="/ogp.jpg">`,
+			"https://example.com/saiyo/kokka1/page.html", "https://example.com/ogp.jpg",
+		},
+		{
+			// base 要素があれば、ページの URL ではなく base の href から解決する
+			"a base element changes where a relative path resolves",
+			`<base href="/assets/"><meta property="og:image" content="ogp.jpg">`,
+			"https://example.com/saiyo/page.html", "https://example.com/assets/ogp.jpg",
+		},
+		{
+			"an empty og:image does not hide twitter:image",
+			`<meta property="og:image" content=""><meta name="twitter:image" content="https://example.com/twitter.png">`,
+			"https://example.com/a", "https://example.com/twitter.png",
+		},
+	} {
+		images, _, err := articleMetadataInPage(strings.NewReader("<html><head>"+test.page+"</head></html>"), test.pageURL)
+		if image := first(images); err != nil || image != test.want {
+			t.Errorf("%s: image %q, error %v; want %q", test.name, image, err, test.want)
+		}
+	}
+}
+
+func TestArticleMetadataInPageIconUsesBase(t *testing.T) {
+	_, icon, err := articleMetadataInPage(strings.NewReader(`<html><head><base href="https://cdn.example.com/site/"><link rel="icon" href="icon.png"></head></html>`), "https://example.com/a")
+	if err != nil || icon != "https://cdn.example.com/site/icon.png" {
+		t.Errorf("icon %q, error %v; want the icon resolved against the base", icon, err)
 	}
 }
 
@@ -160,8 +230,8 @@ func TestArticleFetcherKeepsIconWhenContextEnds(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want the deadline", err)
 	}
-	if page.image != "" {
-		t.Errorf("image = %q, want none", page.image)
+	if first(page.images) != "" {
+		t.Errorf("image = %q, want none", first(page.images))
 	}
 	if page.icon != server.URL+"/icon.png" {
 		t.Errorf("icon = %q, want the icon read before the deadline", page.icon)
@@ -187,8 +257,8 @@ func TestArticleFetcherRetriesRateLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetch failed: %s", err)
 	}
-	if page.image != "https://example.com/og.png" {
-		t.Errorf("got %q, want the image of the page after the rate limits passed", page.image)
+	if first(page.images) != "https://example.com/og.png" {
+		t.Errorf("got %q, want the image of the page after the rate limits passed", first(page.images))
 	}
 	if hits != 3 {
 		t.Errorf("hits = %d, want 3", hits)
@@ -206,7 +276,7 @@ func TestArticleFetcherGivesUpAfterAttempts(t *testing.T) {
 	defer server.Close()
 
 	if page, err := testFetcher().fetch(context.Background(), server.URL, articleFetchAttempts); err == nil {
-		t.Errorf("expected an error from the server failures, got image %q", page.image)
+		t.Errorf("expected an error from the server failures, got image %q", first(page.images))
 	}
 	if hits != articleFetchAttempts {
 		t.Errorf("hits = %d, want %d", hits, articleFetchAttempts)
@@ -305,7 +375,7 @@ func TestArticleFetcherDoesNotRetryOtherStatuses(t *testing.T) {
 	defer server.Close()
 
 	if page, err := testFetcher().fetch(context.Background(), server.URL, articleFetchAttempts); err == nil {
-		t.Errorf("expected an error, got image %q", page.image)
+		t.Errorf("expected an error, got image %q", first(page.images))
 	}
 	if hits != 1 {
 		t.Errorf("hits = %d, want 1: a status that is neither 429 nor 5xx is not fetched again", hits)
@@ -336,15 +406,17 @@ func TestArticleFetcherStopsRetryingWhenContextEnds(t *testing.T) {
 	}
 }
 
-func TestIsTooManyRequests(t *testing.T) {
+func TestStatusErrors(t *testing.T) {
 	for _, tt := range []struct {
 		status        int
 		wantTooMany   bool
-		wantPermanent bool
+		wantTransient bool
 	}{
-		{http.StatusTooManyRequests, true, false},
-		{http.StatusServiceUnavailable, false, false},
-		{http.StatusForbidden, false, true},
+		{http.StatusTooManyRequests, true, true},
+		{http.StatusServiceUnavailable, false, true},
+		{http.StatusBadGateway, false, true},
+		{http.StatusForbidden, false, false},
+		{http.StatusNotFound, false, false},
 	} {
 		t.Run(fmt.Sprint(tt.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -358,8 +430,8 @@ func TestIsTooManyRequests(t *testing.T) {
 			if got := isTooManyRequests(err); got != tt.wantTooMany {
 				t.Errorf("isTooManyRequests(%q) = %v, want %v", err, got, tt.wantTooMany)
 			}
-			if got := isPermanentFailure(err); got != tt.wantPermanent {
-				t.Errorf("isPermanentFailure(%q) = %v, want %v", err, got, tt.wantPermanent)
+			if got := isTransient(err); got != tt.wantTransient {
+				t.Errorf("isTransient(%q) = %v, want %v", err, got, tt.wantTransient)
 			}
 			// ログに出してきた文言を変えない
 			if want := fmt.Sprintf("article page answered %d %s", tt.status, http.StatusText(tt.status)); err.Error() != want {
@@ -367,8 +439,76 @@ func TestIsTooManyRequests(t *testing.T) {
 			}
 		})
 	}
-	if isPermanentFailure(errors.New("connection reset")) {
-		t.Error("a network error is not permanent")
+}
+
+// 接続のエラーを実際に起こし、時間が経てば解消するものだけを isTransient が選ぶことを確かめる。
+func TestIsTransientConnectionErrors(t *testing.T) {
+	// 接続を受けてすぐ RST で切るサーバー
+	reset, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reset.Close() })
+	go func() {
+		for {
+			conn, err := reset.Accept()
+			if err != nil {
+				return
+			}
+			conn.(*net.TCPConn).SetLinger(0)
+			conn.Close()
+		}
+	}()
+	// 応答を返さないサーバー
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(slow.Close)
+	// 自己署名の証明書のサーバー
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	tlsServer.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(tlsServer.Close)
+	// 待ち受けていないポート
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedURL := "http://" + closed.Addr().String() + "/"
+	closed.Close()
+
+	for _, tt := range []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{"connection refused", refusedURL, true},
+		{"connection reset", "http://" + reset.Addr().String() + "/", true},
+		{"timeout", slow.URL, true},
+		{"domain that does not exist", "https://no-such-host.invalid/", false},
+		{"certificate that does not verify", tlsServer.URL, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, tt.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = http.DefaultClient.Do(req)
+			if err == nil {
+				t.Fatal("request succeeded")
+			}
+			if got := isTransient(err); got != tt.want {
+				t.Errorf("isTransient(%q) = %v, want %v", err, got, tt.want)
+			}
+		})
+	}
+
+	if !isTransient(&bodyCutError{err: errors.New("connection reset")}) {
+		t.Error("a body cut short is transient")
+	}
+	if isTransient(errors.New("article page URL uses a disallowed scheme")) {
+		t.Error("a refused scheme is not transient")
 	}
 }
 

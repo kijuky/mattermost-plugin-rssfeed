@@ -19,11 +19,6 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 	article := *item
 	article.Link = articleLink(feedURL, item.Link, config.AllowHTTP)
 	media, host, deferred, mediaErr := p.readArticle(ctx, newArticleFetcher(config), &article, feedURL, feed.Link)
-	if mediaErr != nil {
-		p.API.LogWarn("failed to fetch metadata from an article page",
-			"url", article.Link,
-			"error", mediaErr.Error())
-	}
 
 	post := &model.Post{
 		UserId:    p.botUserID,
@@ -54,19 +49,40 @@ func (p *RSSFeedPlugin) createBotPost(ctx context.Context, channelID string, fee
 		return appErr
 	}
 
+	// ログは投稿の後に出す。投稿できなかった項目をログに書かないため。
+	for _, rejected := range media.rejectedImages {
+		p.API.LogInfo("an image candidate is not valid; tried the next one", "url", article.Link, "error", rejected.Error())
+	}
 	switch {
 	case media.image != "":
+		if mediaErr != nil {
+			// 画像はフィードにあったが、記事ページのアイコンと日付は取れなかった
+			p.API.LogWarn("failed to fetch the article page", "url", article.Link, "error", mediaErr.Error())
+		}
 	case deferred:
 		p.queueImageBackfill(imageBackfill{
 			PostID: created.Id,
 			Link:   article.Link,
 			Host:   host,
 			Added:  created.CreateAt,
-		})
-	case mediaErr == nil:
-		// フィードにも記事ページにも項目の本文にも画像が無かった。画像の無いフィードは多い
-		// ので情報として残す。投稿の後に出すのは、できなかった投稿をログに書かないため。
-		p.API.LogInfo("posted an item without an image",
+		}, mediaErr)
+	case mediaErr != nil:
+		p.API.LogWarn("posted an item without an image because the article page cannot be fetched",
+			"url", article.Link,
+			"feed", feedURL,
+			"error", mediaErr.Error())
+	case len(media.rejectedImages) > 0:
+		p.API.LogWarn("posted an item without an image because no image candidate is valid",
+			"url", article.Link,
+			"feed", feedURL)
+	case !config.fetchArticlePages():
+		// 設定で記事ページを取得しないので、画像はフィードのものしか無い
+		p.API.LogInfo("posted an item without an image because the feed names none and article pages are not fetched",
+			"url", article.Link,
+			"feed", feedURL)
+	default:
+		// フィードも記事ページも画像を示していない。画像を出さないサイトでは普通のこと
+		p.API.LogInfo("posted an item without an image because the feed and the article page name none",
 			"url", article.Link,
 			"feed", feedURL)
 	}
@@ -92,12 +108,14 @@ func (p *RSSFeedPlugin) postContent(ctx context.Context, config *configuration, 
 	return title, text
 }
 
-// readArticle は記事ページをサイトに許された間隔で読み、投稿の画像とアイコンを選ぶ。429 を
-// 返したサイトで次の取得の番が来ていないときは読まずに、deferred を返す。呼んだ側は画像を
-// 待たずに投稿し、画像は後から足す（imageBackfill）。host は記事ページのサイトで、取得先に
-// ならないリンクなら空。
+// readArticle は記事ページを取得し、投稿の画像とアイコンを選ぶ。次の場合は deferred を返す。
+// 呼んだ側は画像なしで投稿し、画像は後で取得し直す（imageBackfill）。
+//   - ホストが 429 後の待機時間内で、記事ページを取得しなかった
+//   - 記事ページの取得が、時間が経てば解消するエラー（isTransient）で失敗した
+//
+// host は記事ページのホストで、取得できないリンクか、設定で記事ページを取得しないときは空。
 func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher, item *gofeed.Item, feedURL, feedLink string) (media postMedia, host string, deferred bool, err error) {
-	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
+	if articleURL, parseErr := url.Parse(item.Link); parseErr == nil && fetcher.fetchPages && isAllowedHTTPURL(articleURL, fetcher.allowHTTP) {
 		host = articleURL.Host
 	}
 
@@ -118,8 +136,13 @@ func (p *RSSFeedPlugin) readArticle(ctx context.Context, fetcher articleFetcher,
 	}
 
 	media, err = selectPostMedia(ctx, fetcher, item, feedURL, feedLink, attempts)
-	if attempts > 0 && p.pacer.record(host, err, time.Now()) {
-		deferred = true
+	if attempts > 0 {
+		// 429 ならホストに待機時間を設定する
+		p.pacer.record(host, err, time.Now())
+		if err != nil && isTransient(err) {
+			// 時間が経てば取得できる。画像は後で取得し直す
+			deferred = true
+		}
 	}
 	return media, host, deferred, err
 }

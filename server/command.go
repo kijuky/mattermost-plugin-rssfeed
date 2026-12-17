@@ -109,7 +109,7 @@ func (p *RSSFeedPlugin) executeSubscribe(channelID, feedURL string) *model.Comma
 		return ephemeral(err.Error())
 	}
 
-	// 読めないフィードを購読すると、心拍のたびにエラーが出るだけなので、先に読んで確かめる
+	// 読めないフィードを購読すると、定期実行のたびにエラーが出るだけなので、先に読んで確かめる
 	ctx, cancel := context.WithTimeout(context.Background(), subscribeTimeout)
 	defer cancel()
 	if _, err := fetchFeed(ctx, feedURL, config.AllowHTTP, config.fetchUserAgent()); err != nil {

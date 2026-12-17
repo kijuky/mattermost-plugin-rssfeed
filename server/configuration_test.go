@@ -139,3 +139,21 @@ func TestConfigurationWillBeSaved(t *testing.T) {
 		})
 	}
 }
+
+// 未設定なら記事ページを取得する。設定を足す前からの動きを変えない。
+func TestFetchArticlePages(t *testing.T) {
+	for source, want := range map[string]bool{
+		`{}`:                           true,
+		`{"FetchArticlePages": null}`:  true,
+		`{"FetchArticlePages": true}`:  true,
+		`{"FetchArticlePages": false}`: false,
+	} {
+		var c configuration
+		if err := json.Unmarshal([]byte(source), &c); err != nil {
+			t.Fatalf("%s: %s", source, err)
+		}
+		if got := c.fetchArticlePages(); got != want {
+			t.Errorf("%s: fetchArticlePages() = %t, want %t", source, got, want)
+		}
+	}
+}
