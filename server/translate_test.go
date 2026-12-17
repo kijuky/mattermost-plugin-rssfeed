@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 func TestPrimaryLanguage(t *testing.T) {

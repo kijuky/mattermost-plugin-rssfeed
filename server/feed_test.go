@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 // 項目は日時の順ではなく、順位の順に並ぶ
@@ -23,11 +23,20 @@ const rss1Feed = `<?xml version="1.0" encoding="UTF-8"?>
 
 func parse(t *testing.T, source string) *gofeed.Feed {
 	t.Helper()
-	feed, err := newFeedParser().ParseString(source)
+	feed, err := gofeed.ParseString(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return feed
+}
+
+// itemsOf は、フィードの項目をプラグインが扱うポインタの並びにして返す。
+func itemsOf(feed *gofeed.Feed) []*gofeed.Item {
+	items := []*gofeed.Item{}
+	for i := range feed.Items {
+		items = append(items, &feed.Items[i])
+	}
+	return items
 }
 
 func titles(items []*gofeed.Item) string {
@@ -51,8 +60,8 @@ func TestNewItemsWithoutGUID(t *testing.T) {
 }
 
 func TestNewItemsPrefersGUID(t *testing.T) {
-	old := &gofeed.Feed{Items: []*gofeed.Item{{GUID: "a", Link: "https://example.com/old"}}}
-	moved := &gofeed.Feed{Items: []*gofeed.Item{{GUID: "a", Link: "https://example.com/new", Title: "Moved"}}}
+	old := &gofeed.Feed{Items: []gofeed.Item{{ID: "a", Link: "https://example.com/old"}}}
+	moved := &gofeed.Feed{Items: []gofeed.Item{{ID: "a", Link: "https://example.com/new", Title: "Moved"}}}
 
 	if got := titles(newItems(mergeSeen(nil, old), moved)); got != "" {
 		t.Errorf("expected no new items, got %q", got)
@@ -111,10 +120,9 @@ func TestMarkPostedKeepsAllSeenItemsStillInLargeFeed(t *testing.T) {
 	for i := 0; i < maxSeen*2; i++ {
 		guid := fmt.Sprintf("id:%d", i)
 		seen = append(seen, "guid:"+guid)
-		feed.Items = append(feed.Items, &gofeed.Item{GUID: guid})
+		feed.Items = append(feed.Items, gofeed.Item{ID: guid})
 	}
-	newItem := &gofeed.Item{GUID: "new"}
-	feed.Items = append([]*gofeed.Item{newItem}, feed.Items...)
+	feed.Items = append([]gofeed.Item{{ID: "new"}}, feed.Items...)
 
 	got := markPosted(seen, []string{"guid:new"}, feed)
 	if len(got) != len(feed.Items) {
@@ -126,7 +134,7 @@ func TestMarkPostedKeepsAllSeenItemsStillInLargeFeed(t *testing.T) {
 }
 
 func TestChronological(t *testing.T) {
-	if got := titles(chronological(parse(t, rss1Feed).Items)); got != "First,Second,Third" {
+	if got := titles(chronological(itemsOf(parse(t, rss1Feed)))); got != "First,Second,Third" {
 		t.Errorf("expected date order, got %q", got)
 	}
 
@@ -147,17 +155,17 @@ func TestItemDate(t *testing.T) {
 		want string
 	}{
 		{"published wins over updated", &gofeed.Item{
-			Published:       "Sun, 13 Dec 2026 09:05:00 +0900",
-			PublishedParsed: &published,
-			UpdatedParsed:   &updated,
+			PublishedRaw: "Sun, 13 Dec 2026 09:05:00 +0900",
+			Published:    published,
+			Updated:      updated,
 		}, "2026-12-13 00:05 Z"},
 		{"updated when not published", &gofeed.Item{
-			Updated:       "Sun, 13 Dec 2026 09:05:00 +0900",
-			UpdatedParsed: &published,
+			UpdatedRaw: "Sun, 13 Dec 2026 09:05:00 +0900",
+			Updated:    published,
 		}, "2026-12-13 00:05 Z"},
 		{"date only", &gofeed.Item{
-			Published:       "2026-12-13",
-			PublishedParsed: &dateOnly,
+			PublishedRaw: "2026-12-13",
+			Published:    dateOnly,
 		}, ""},
 		{"no date", &gofeed.Item{}, ""},
 	}
@@ -166,13 +174,13 @@ func TestItemDate(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
-	if got := itemDate(&gofeed.Item{Published: "2026-12-13", PublishedParsed: &dateOnly}, "Sun, 13 Dec 2026 09:05:00 GMT"); got != "2026-12-13 09:05 Z" {
+	if got := itemDate(&gofeed.Item{PublishedRaw: "2026-12-13", Published: dateOnly}, "Sun, 13 Dec 2026 09:05:00 GMT"); got != "2026-12-13 09:05 Z" {
 		t.Errorf("date from response header = %q", got)
 	}
 	if got := itemDate(&gofeed.Item{}, "Sun, 13 Dec 2026 09:05:00 GMT"); got != "2026-12-13 09:05 Z" {
 		t.Errorf("date from response header without feed date = %q", got)
 	}
-	if got := itemDate(&gofeed.Item{Published: "2026-12-13", PublishedParsed: &dateOnly}, ""); got != "" {
+	if got := itemDate(&gofeed.Item{PublishedRaw: "2026-12-13", Published: dateOnly}, ""); got != "" {
 		t.Errorf("date-only feed without an HTTP Date header = %q, want no timestamp", got)
 	}
 }
@@ -182,7 +190,7 @@ func TestItemDateFromFeed(t *testing.T) {
 <item><title>Item</title><link>https://example.com/1</link><pubDate>Sun, 13 Dec 2026 09:05:00 +0900</pubDate></item>
 </channel></rss>`
 
-	if got := itemDate(parse(t, source).Items[0], ""); got != "2026-12-13 00:05 Z" {
+	if got := itemDate(itemsOf(parse(t, source))[0], ""); got != "2026-12-13 00:05 Z" {
 		t.Errorf("unexpected date %q", got)
 	}
 }
@@ -363,5 +371,23 @@ func TestFetchFeedRedirectsToHTTP(t *testing.T) {
 	}
 	if len(feed.Items) != 3 {
 		t.Fatalf("unexpected feed: %v", feed)
+	}
+}
+
+// 項目の相対リンクは応答の URL で解決しない。解決すると既読のキーが変わり、投稿し直してしまう。
+func TestFetchFeedKeepsRelativeLinks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<rss version="2.0"><channel><title>Example</title><link>/</link>
+<item><title>Item</title><link>/articles/1</link></item>
+</channel></rss>`))
+	}))
+	defer server.Close()
+
+	feed, err := fetchFeed(context.Background(), server.URL+"/feed", true, userAgent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := itemKey(&feed.Items[0]); got != "link:/articles/1" {
+		t.Errorf("itemKey = %q, want link:/articles/1", got)
 	}
 }

@@ -6,7 +6,6 @@ require (
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
 	github.com/mattermost/mattermost/server/public v0.6.1
 	github.com/mmcdole/gofeed/v2 v2.0.0
-	github.com/mmcdole/gofeed/v2 v2.0.0
 	github.com/robfig/cron/v3 v3.0.1
 	golang.org/x/net v0.65.0
 )
@@ -37,7 +36,6 @@ require (
 	github.com/mattermost/xml-roundtrip-validator v0.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mmcdole/goxpp/v2 v2.0.0 // indirect
 	github.com/oklog/run v1.2.0 // indirect
 	github.com/pborman/uuid v1.2.1 // indirect
 	github.com/pelletier/go-toml v1.9.5 // indirect

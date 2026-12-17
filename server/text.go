@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	html2md "github.com/JohannesKaufmann/html-to-markdown/v2"
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/v2"
 )
 
 // maxSeen は、フィードから消えた項目のキーを何件まで覚えておくか。項目はフィードから消えて
@@ -68,36 +68,22 @@ func fetchFeed(ctx context.Context, feedURL string, allowHTTP bool, userAgent st
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, gofeed.HTTPError{
-			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
-		}
-	}
-
-	return newFeedParser().Parse(resp.Body)
-}
-
-// newFeedParser は、項目の HTML の最初の画像を item.Image に持ち上げる gofeed の機能を切った
-// パーサーを返す。画像はプラグインが順番を決めて選ぶ（selectPostMedia）ので、持ち上げられると
-// 記事ページの og:image より先に使われてしまう。本文の画像は bodyImageURL で、最後の候補に
-// する。
-func newFeedParser() *gofeed.Parser {
-	parser := gofeed.NewParser()
-	parser.RSSTranslator = &gofeed.DefaultRSSTranslator{DisableContentImageScan: true}
-	return parser
+	// 2xx 以外は *gofeed.HTTPError になる。応答の URL で相対 URL を解決させない。項目の
+	// リンクが変わると、既読のキー（itemKey）が変わって投稿し直してしまうため。相対 URL は
+	// 使うところでフィードの URL から解決する（articleLink、thumbnailURL、bodyImageURL）。
+	return gofeed.ParseResponse(resp, gofeed.WithBaseURL(""))
 }
 
 // itemKey はフィードの中で項目を見分けるキー。GUID は RSS 2.0 では任意で RSS 1.0 には無いので、
 // リンク、タイトルと日付の順に代わりを使う。
 func itemKey(item *gofeed.Item) string {
-	if item.GUID != "" {
-		return "guid:" + item.GUID
+	if item.ID != "" {
+		return "guid:" + item.ID
 	}
 	if item.Link != "" {
 		return "link:" + item.Link
 	}
-	return "title:" + item.Title + "\n" + item.Published
+	return "title:" + item.Title + "\n" + item.PublishedRaw
 }
 
 // newItems は、キーが seen に無い項目をフィードの順に返す。
@@ -108,7 +94,8 @@ func newItems(seen []string, feed *gofeed.Feed) []*gofeed.Item {
 	}
 
 	items := []*gofeed.Item{}
-	for _, item := range feed.Items {
+	for i := range feed.Items {
+		item := &feed.Items[i]
 		key := itemKey(item)
 		if !known[key] {
 			known[key] = true
@@ -158,8 +145,8 @@ func markPosted(seen []string, posted []string, feed *gofeed.Feed) []string {
 
 	current := map[string]bool{}
 	if feed != nil {
-		for _, item := range feed.Items {
-			current[itemKey(item)] = true
+		for i := range feed.Items {
+			current[itemKey(&feed.Items[i])] = true
 		}
 	}
 	oldKeys := 0
@@ -181,10 +168,13 @@ func markPosted(seen []string, posted []string, feed *gofeed.Feed) []string {
 
 // itemTime は項目の公開日時を返す。フィードに無ければ nil。
 func itemTime(item *gofeed.Item) *time.Time {
-	if item.PublishedParsed != nil {
-		return item.PublishedParsed
+	if !item.Published.IsZero() {
+		return &item.Published
 	}
-	return item.UpdatedParsed
+	if !item.Updated.IsZero() {
+		return &item.Updated
+	}
+	return nil
 }
 
 // chronological は項目を古い順に返す。フィードはふつう新しい順に並ぶので、日時の無い項目が
@@ -227,16 +217,16 @@ var feedClock = regexp.MustCompile(`\d{1,2}:\d{2}`)
 // 日時を持たないときは、記事ページの応答の Date ヘッダー（responseDate）を使う。どちらにも
 // 無ければ空。日付だけを 0:00 として出すと、実際と違う時刻に見えるため。
 func itemDate(item *gofeed.Item, responseDate string) string {
-	parsed, raw := item.PublishedParsed, item.Published
-	if parsed == nil {
-		parsed, raw = item.UpdatedParsed, item.Updated
+	parsed, raw := item.Published, item.PublishedRaw
+	if parsed.IsZero() {
+		parsed, raw = item.Updated, item.UpdatedRaw
 	}
-	if parsed == nil || !feedClock.MatchString(raw) {
+	if parsed.IsZero() || !feedClock.MatchString(raw) {
 		responseTime, err := http.ParseTime(responseDate)
 		if err != nil {
 			return ""
 		}
-		parsed = &responseTime
+		parsed = responseTime
 	}
 	return parsed.UTC().Format("2006-01-02 15:04") + " Z"
 }
