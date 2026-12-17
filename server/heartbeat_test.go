@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mmcdole/gofeed/v2"
 )
 
@@ -67,5 +72,57 @@ func TestSortPending(t *testing.T) {
 	}
 	if want := "B-dec-1,B-dec-2,A-dec-3,B-dec-4,A-no-date,B-no-date"; strings.Join(got, ",") != want {
 		t.Errorf("unexpected order: got %v, want %v", got, want)
+	}
+}
+
+// seenRecorder は、投稿のたびに、その時点で KV に保存されている既読のキーを記録する。
+type seenRecorder struct {
+	postStore
+	key        string
+	seenAtPost [][]string
+}
+
+func (r *seenRecorder) CreatePost(post *model.Post) (*model.Post, *model.AppError) {
+	var subscriptions Subscriptions
+	if err := json.Unmarshal(r.values[subscriptionsKey], &subscriptions); err != nil {
+		return nil, model.NewAppError("CreatePost", "test", nil, err.Error(), http.StatusInternalServerError)
+	}
+	r.seenAtPost = append(r.seenAtPost, subscriptions.Subscriptions[r.key].Seen)
+	return r.postStore.CreatePost(post)
+}
+
+// 投稿の途中でプラグインが止まっても投稿し直さないよう、既読は投稿するたびに保存する。
+func TestProcessChannelStoresSeenAfterEachPost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<rss version="2.0"><channel><title>Example</title>
+<item><title>Second</title><guid>b</guid><pubDate>Tue, 15 Dec 2026 00:00:00 GMT</pubDate></item>
+<item><title>First</title><guid>a</guid><pubDate>Mon, 14 Dec 2026 00:00:00 GMT</pubDate></item>
+<item><title>Old</title><guid>old</guid><pubDate>Sun, 13 Dec 2026 00:00:00 GMT</pubDate></item>
+</channel></rss>`))
+	}))
+	defer server.Close()
+
+	subscription := &Subscription{ChannelID: "channel", URL: server.URL + "/feed", Seen: []string{"guid:old"}}
+	key := subscriptionKey(subscription.ChannelID, subscription.URL)
+	stored, err := json.Marshal(&Subscriptions{Subscriptions: map[string]*Subscription{key: subscription}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &seenRecorder{
+		postStore: postStore{logRecorder: logRecorder{fakeKV: fakeKV{values: map[string][]byte{subscriptionsKey: stored}}}, posts: map[string]*model.Post{}},
+		key:       key,
+	}
+	p := &RSSFeedPlugin{pacer: newHostPacer(), articleClient: http.DefaultClient}
+	p.SetAPI(api)
+	fetchPages := false
+	p.setConfiguration(&configuration{AllowHTTP: true, FetchArticlePages: &fetchPages})
+
+	p.processChannel([]*Subscription{subscription})
+
+	if len(api.seenAtPost) != 2 {
+		t.Fatalf("posted %d items, want 2", len(api.seenAtPost))
+	}
+	if !slices.Contains(api.seenAtPost[1], "guid:a") {
+		t.Errorf("the first posted item was not stored as seen before the second post: %v", api.seenAtPost[1])
 	}
 }
