@@ -3,7 +3,7 @@ module github.com/wbernest/mattermost-plugin-rssfeed
 go 1.26.10
 
 require (
-	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
+	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.3
 	github.com/mattermost/mattermost/server/public v0.6.1
 	github.com/mmcdole/gofeed/v2 v2.0.1
 	github.com/robfig/cron/v3 v3.0.1
@@ -11,7 +11,7 @@ require (
 )
 
 require (
-	github.com/JohannesKaufmann/dom v0.3.1 // indirect
+	github.com/JohannesKaufmann/dom v0.3.2 // indirect
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
 	github.com/dyatlov/go-opengraph/opengraph v0.0.0-20220524092352-606d7b1e5f8a // indirect
